@@ -20,6 +20,37 @@ import Testing
     let ids = VectorCase.all.map(\.id)
     #expect(Set(ids).count == ids.count, "vector ids must be unique")
   }
+
+  /// A clock change still to come can be cancelled, as Cuba's on 2026-11-01 was, and then every
+  /// vector that expects it fails (RFC 0001 §10, change 5). This reads all of `Vectors/`.
+  @Test func clockChangesInVectorsHaveHappened() throws {
+    let now = Date()
+    let files = try #require(
+      FileManager.default.enumerator(at: VectorCase.root, includingPropertiesForKeys: nil))
+    var checked = 0
+    for case let file as URL in files where file.pathExtension == "json" {
+      let content = try JSONDecoder().decode(JSON.self, from: Data(contentsOf: file))
+      for vector in content["vectors"]?.array ?? [] {
+        let days = (vector["input"]?.civilDays ?? []) + (vector["expected"]?.civilDays ?? [])
+        guard let name = vector["input"]?["location"]?["timeZone"]?.string,
+          let zone = TimeZone(identifier: name), let first = days.min(), let last = days.max()
+        else { continue }
+        checked += 1
+        let start = max(now, first.adding(days: -1).start(in: zone))
+        if let change = zone.nextDaylightSavingTimeTransition(after: start),
+          change < last.adding(days: 2).start(in: zone)
+        {
+          Issue.record(
+            """
+            \(vector["id"]?.string ?? file.lastPathComponent): \(name) changes its clocks at \
+            \(change), which is still to come. Use a change that has happened \
+            (Vectors/README.md, Data).
+            """)
+        }
+      }
+    }
+    #expect(checked > VectorCase.all.count, "the other folders' vectors must be checked too")
+  }
 }
 
 // MARK: - Loading
@@ -488,6 +519,16 @@ nonisolated enum JSON: Decodable, Equatable, Sendable, CustomStringConvertible {
   var bool: Bool? { if case .bool(let value) = self { value } else { nil } }
   var array: [JSON]? { if case .array(let value) = self { value } else { nil } }
   var object: [String: JSON]? { if case .object(let value) = self { value } else { nil } }
+
+  /// Every civil date in this value, those of its instants included.
+  var civilDays: [CivilDay] {
+    switch self {
+    case .string(let value): CivilDay(String(value.prefix(10))).map { [$0] } ?? []
+    case .array(let value): value.flatMap(\.civilDays)
+    case .object(let value): value.values.flatMap(\.civilDays)
+    case .null, .bool, .number: []
+    }
+  }
 
   var description: String {
     switch self {

@@ -210,17 +210,19 @@ extension PrayerTimelineBuilderTests {
   @Test(
     "repeated or skipped midnight and a skipped whole date produce one civil-day entry",
     arguments: [
-      ("America/Havana", CivilDay(year: 2026, month: 3, day: 8)),
-      ("America/Havana", CivilDay(year: 2025, month: 11, day: 2)),
-      ("Pacific/Apia", CivilDay(year: 2011, month: 12, day: 30)),
+      ("America/Havana", CivilDay(year: 2026, month: 3, day: 8), 23),
+      ("America/Havana", CivilDay(year: 2025, month: 11, day: 2), 25),
+      ("Pacific/Apia", CivilDay(year: 2011, month: 12, day: 30), 0),
     ])
-  func unusualDayBoundaries(_ identifier: String, _ day: CivilDay) throws {
+  func unusualDayBoundaries(_ identifier: String, _ day: CivilDay, _ hours: Int) throws {
     let zone = try #require(TimeZone(identifier: identifier))
     let schedule = Self.dailySchedule(in: zone)
     let start = day.adding(days: -1).start(in: zone).addingTimeInterval(12 * 3_600 + 13 * 60)
     let timeline = try PrayerTimelineBuilder(schedule: schedule, includeDayBoundaries: true)
       .timeline(from: start, horizon: .seconds(3 * 86_400))
     let boundary = day.start(in: zone)
+    // Without its clock change, the day would have 24 hours and this test would prove nothing.
+    #expect(day.interval(in: zone).duration == TimeInterval(hours * 3_600))
     let entry = try #require(timeline.entries.first { $0.date == boundary })
     #expect(timeline.entries.filter { $0.date == boundary }.count == 1)
     let lookahead = CivilDay(containing: timeline.horizon.end, in: zone).adding(days: 2)
