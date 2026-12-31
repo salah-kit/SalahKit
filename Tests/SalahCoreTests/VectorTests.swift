@@ -21,35 +21,52 @@ import Testing
     #expect(Set(ids).count == ids.count, "vector ids must be unique")
   }
 
-  /// A clock change still to come can be cancelled, as Cuba's on 2026-11-01 was, and then every
-  /// vector that expects it fails (RFC 0001 §10, change 5). This reads all of `Vectors/`.
-  @Test func clockChangesInVectorsHaveHappened() throws {
-    let now = Date()
+  /// Every clock change near the dates of a vector in `Vectors/`. Some vectors would still pass
+  /// without theirs and test nothing, so this has to match the machine's time-zone data exactly.
+  static let clockChanges: Set<String> = [
+    "America/Havana 2025-11-02T05:00:00Z",
+    "America/New_York 2026-03-08T07:00:00Z",
+    "America/New_York 2026-11-01T06:00:00Z",
+    "Asia/Beirut 2026-03-28T22:00:00Z",
+    "Asia/Beirut 2026-10-24T21:00:00Z",
+    "Europe/London 2026-03-29T01:00:00Z",
+    "Europe/London 2026-10-25T01:00:00Z",
+    "Pacific/Apia 2011-12-30T10:00:00Z",
+  ]
+
+  /// A clock change still to come can be cancelled, as Cuba's on 2026-11-01 was (RFC 0001 §10,
+  /// change 5), so vectors use only changes that have happened.
+  @Test func clockChangesHaveHappened() throws {
     let files = try #require(
       FileManager.default.enumerator(at: VectorCase.root, includingPropertiesForKeys: nil))
-    var checked = 0
+    var found: [String: Date] = [:]
     for case let file as URL in files where file.pathExtension == "json" {
       let content = try JSONDecoder().decode(JSON.self, from: Data(contentsOf: file))
       for vector in content["vectors"]?.array ?? [] {
         let days = (vector["input"]?.civilDays ?? []) + (vector["expected"]?.civilDays ?? [])
         guard let name = vector["input"]?["location"]?["timeZone"]?.string,
-          let zone = TimeZone(identifier: name), let first = days.min(), let last = days.max()
+          let first = days.min(), let last = days.max()
         else { continue }
-        checked += 1
-        let start = max(now, first.adding(days: -1).start(in: zone))
-        if let change = zone.nextDaylightSavingTimeTransition(after: start),
-          change < last.adding(days: 2).start(in: zone)
-        {
-          Issue.record(
-            """
-            \(vector["id"]?.string ?? file.lastPathComponent): \(name) changes its clocks at \
-            \(change), which is still to come. Use a change that has happened \
-            (Vectors/README.md, Data).
-            """)
+        let zone = try #require(TimeZone(identifier: name), "\(name)")
+        // From the start of the day before the vector's dates to the end of the day after them.
+        var instant = first.adding(days: -1).start(in: zone)
+        let end = last.adding(days: 2).start(in: zone)
+        while let change = zone.nextDaylightSavingTimeTransition(after: instant), change < end {
+          found["\(name) \(change.formatted(.iso8601))"] = change
+          instant = change
         }
       }
     }
-    #expect(checked > VectorCase.all.count, "the other folders' vectors must be checked too")
+    #expect(
+      Set(found.keys) == Self.clockChanges,
+      """
+      A change that is only in the time-zone data comes from a new vector: add it to the list. A \
+      change that is only in the list was cancelled or moved: its vectors no longer test it.
+      """)
+    let now = Date()
+    for (name, change) in found where change > now {
+      Issue.record("\(name) is still to come and can be cancelled (Vectors/README.md, Data)")
+    }
   }
 }
 

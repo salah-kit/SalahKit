@@ -159,7 +159,7 @@ Gaps are half-open `[start, end)`, clipped to the request. For a zero-length req
 
 The times are synthetic. They resemble published tables for their places (Singapore, Edinburgh, New York, Beirut, Havana, Reykjavik, Apia) so a reader can follow them, but they aren't copied from any timetable, and some are placed deliberately (a Fajr inside a clock change, an Isha after the next Fajr). The Singapore-like rows repeat the same six times every day to keep the arithmetic checkable.
 
-A vector that depends on a clock change uses one that has happened, and that every supported time-zone database has. A change still to come can be cancelled: Cuba dropped the one planned for 2026-11-01, and the two vectors that expected it failed wherever the time-zone data was newer (RFC 0001 §10). `swift test` rejects a vector whose dates reach a change still to come.
+A vector that depends on a clock change uses one that has happened, and that every supported time-zone database has. A change still to come can be cancelled: Cuba dropped the one planned for 2026-11-01, and the two vectors that expected it failed wherever the time-zone data was newer (RFC 0001 §10). Other vectors would pass without their change and test nothing. So `VectorTests.clockChanges` lists every clock change near a vector's dates, and `swift test` fails when the time-zone data doesn't match the list, or when a change is still to come. A vector near another change needs a line there.
 
 ## Calculation vectors
 
