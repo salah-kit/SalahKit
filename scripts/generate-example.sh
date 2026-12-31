@@ -2,7 +2,7 @@
 # Generates an example's Xcode project from its project.yml, with the XcodeGen release CI uses.
 #
 # Usage: scripts/generate-example.sh [--check] <example>   e.g. scripts/generate-example.sh MenuBar
-#   --check  also fail if the committed project isn't what project.yml generates, as CI does
+#   --check  also fail if that leaves the example with changes to commit, as CI does
 #
 # Another XcodeGen release can generate a different project from the same spec, so the version is
 # pinned with its checksum: a new release must not fail a change that touched no example
@@ -13,14 +13,17 @@ set -euo pipefail
 
 version=2.46.0
 checksum=4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
-usage="usage: scripts/generate-example.sh [--check] <example>"
 
 check=false
 if [[ "${1:-}" == --check ]]; then
   check=true
   shift
 fi
-example="${1:?${usage}}"
+if [[ $# -ne 1 ]]; then
+  echo "usage: scripts/generate-example.sh [--check] <example>" >&2
+  exit 2
+fi
+example="$1"
 
 cd "$(dirname "$0")/.."
 
@@ -54,7 +57,7 @@ if [[ "${check}" == true ]]; then
   if [[ -n "${changes}" ]]; then
     echo "${changes}"
     git diff -- "Examples/${example}"
-    message="Examples/${example} differs from what project.yml generates. Run scripts/generate-example.sh ${example} and commit the result."
+    message="Examples/${example} isn't committed as generated. Run scripts/generate-example.sh ${example} and commit the result."
     if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
       echo "::error::${message}"
     else
