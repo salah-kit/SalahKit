@@ -60,8 +60,8 @@ import Testing
     #expect(
       Set(found.keys) == Self.clockChanges,
       """
-      A change that is only in the time-zone data comes from a new vector: add it to the list. A \
-      change that is only in the list was cancelled or moved: its vectors no longer test it.
+      A change that is only in the time-zone data is near a new vector: list it if it has \
+      happened. A change that is only in the list was cancelled or moved, or no vector is near it.
       """)
     let now = Date()
     for (name, change) in found where change > now {
