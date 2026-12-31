@@ -48,7 +48,7 @@ CI builds and tests unsigned (`CODE_SIGNING_ALLOWED=NO`): without entitlements n
 Run these from this folder. The signed run, its round-trip tests and journeys included, is a signed build like any other: it needs your team in `Config/Local.xcconfig` and, unless your team holds the example's own identifiers, yours there too ([App Group and signing](#app-group-and-signing)). The unsigned run, as CI's, needs neither.
 
 ```sh
-xcodegen                        # after changing project.yml; commit both files
+../../scripts/generate-example.sh MenuBar   # after changing project.yml; commit both files
 xcodebuild test -project MenuBar.xcodeproj -scheme MenuBar -destination 'platform=macOS' \
   -allowProvisioningUpdates
 # As CI does, unsigned:

@@ -72,7 +72,7 @@ Both targets declare the App Group in their entitlements (`PhoneWidgets/PhoneWid
 Open `PhoneWidgets.xcodeproj` and run the `PhoneWidgets` scheme on an iPhone simulator. From the command line, in this folder:
 
 ```sh
-xcodegen                         # after changing project.yml; commit both files
+../../scripts/generate-example.sh PhoneWidgets   # after changing project.yml; commit both files
 xcodebuild test -project PhoneWidgets.xcodeproj -scheme PhoneWidgets \
   -destination 'platform=iOS Simulator,name=iPhone 17'
 # The other default-isolation setting (the project defaults to MainActor):

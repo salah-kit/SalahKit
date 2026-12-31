@@ -1,5 +1,5 @@
-# Generates CalculatedPhone.xcodeproj. Run `xcodegen` in this folder after changing it, and
-# commit both files (STANDARD.md, Apps).
+# Generates CalculatedPhone.xcodeproj. Run `scripts/generate-example.sh CalculatedPhone` after changing it,
+# and commit both files (STANDARD.md, Apps).
 #
 # Generate from a clone whose folder is named `SalahKit`, as CI's checkout is: XcodeGen names
 # the local package's folder reference after the folder that `../..` resolves to, so another

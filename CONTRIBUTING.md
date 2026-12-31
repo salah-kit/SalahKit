@@ -10,7 +10,8 @@ and apply here.
 - Swift 6.2 or later (`swift-tools-version: 6.2`). CI uses the newest Xcode 26 on macOS, and the
   `swift:6.2-noble` and `swift:latest` images on Linux.
 - Xcode 26 or later for the Apple-platform builds and the documentation.
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen), only to regenerate an example's project.
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen) needs no installation:
+  `scripts/generate-example.sh` downloads the release that generates the examples' projects.
 - Python 3.10 or later, only to regenerate the vectors (standard library only).
 
 ## Build and test
@@ -72,11 +73,12 @@ swift format --in-place --recursive Sources Tests Package.swift Examples    # fi
 Every example in `Examples/` is an Xcode project that
 [XcodeGen](https://github.com/yonaskolb/XcodeGen) generates from its `project.yml`; both the spec
 and the generated project are committed. After changing a spec or adding, moving or removing a file,
-run `xcodegen` in the example's folder from a clone whose folder is named `SalahKit` (the project
-records that folder's name, and XcodeGen resolves symbolic links), and commit both. CI regenerates
-each project and fails if anything differs, builds it under both default-isolation settings and runs
-its tests on a simulator or on the runner's Mac (build-only, with a warning, where a runner lacks
-the destination). Each example's README lists its tests and how to run them.
+run `scripts/generate-example.sh <example>` and commit both. The script pins the XcodeGen release,
+because another one can generate a different project. Run it from a clone whose folder is named
+`SalahKit`: the project records that folder's name, and XcodeGen resolves symbolic links. CI
+regenerates each project and fails if anything differs, builds it under both default-isolation
+settings and runs its tests on a simulator or on the runner's Mac (build-only, with a warning, where
+a runner lacks the destination). Each example's README lists its tests and how to run them.
 
 | Example | Platform | Needs a signing team to run locally |
 |---|---|---|

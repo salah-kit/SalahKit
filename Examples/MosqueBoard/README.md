@@ -92,7 +92,7 @@ Open `MosqueBoard.xcodeproj` and run the `MosqueBoard` scheme on an iPad simulat
 From the command line, in this folder:
 
 ```sh
-xcodegen                         # after changing project.yml; commit both files
+../../scripts/generate-example.sh MosqueBoard   # after changing project.yml; commit both files
 xcodebuild test -project MosqueBoard.xcodeproj -scheme MosqueBoard \
   -destination 'platform=iOS Simulator,name=iPad (A16)'
 # The other default-isolation setting (the project defaults to MainActor):

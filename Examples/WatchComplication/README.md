@@ -84,7 +84,7 @@ To run on devices, copy `Config/Local.xcconfig.example` to `Config/Local.xcconfi
 From the command line, in this folder:
 
 ```sh
-xcodegen                         # after changing project.yml; commit both files
+../../scripts/generate-example.sh WatchComplication   # after changing project.yml; commit both files
 # The watch's unit tests and journeys, on an Apple Watch simulator:
 xcodebuild test -project WatchComplication.xcodeproj -scheme WatchComplicationWatch \
   -destination 'platform=watchOS Simulator,name=Apple Watch Series 11 (46mm)'
