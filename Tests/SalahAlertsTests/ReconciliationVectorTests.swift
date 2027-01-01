@@ -17,8 +17,8 @@
 
     @Test func everyFileLoads() {
       #expect(Self.loaded.errors.isEmpty, "\(Self.loaded.errors)")
-      // 122 scheduler vectors in ten files.
-      #expect(Self.loaded.vectors.count == 122)
+      // 123 scheduler vectors in ten files.
+      #expect(Self.loaded.vectors.count == 123)
       let ids = Self.loaded.vectors.map(\.id)
       #expect(Set(ids).count == ids.count, "vector ids must be unique")
       #expect(ids.allSatisfy { $0.hasPrefix("reconciliation.") })

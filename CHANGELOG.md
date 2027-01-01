@@ -73,11 +73,12 @@ All notable changes to this project are documented here. The format follows
     with. Cancelling the task doesn't end this. When the Mac sleeps for five minutes or more
     meanwhile, or the system suspends the app that long, it's too late, and `deliver` skips the
     alert.
-  - Some limits remain (§4.5). An alert is lost when the app quits within the 15 seconds after such
-    a withdrawal, when the system never shows an alert it has taken, or when it takes longer to
-    deliver one than `deliver` looks for it. And an alert comes a second time when the app was
-    started again and the person has cleared it before `deliver` finds it.
-  - New vectors in `Vectors/reconciliation/center.json` pin these results: 46 of the 62 are
+  - Some limits remain (§4.5). An alert is lost when the app quits, or the Mac sleeps for five
+    minutes or more, while `deliver` looks for one that the system doesn't have. It's also lost
+    when the system never shows an alert it has taken, or takes longer to deliver one than
+    `deliver` looks for it. And an alert comes a second time when the app was started again and
+    the person has cleared it before `deliver` finds it.
+  - New vectors in `Vectors/reconciliation/center.json` pin these results: 47 of the 63 are
     results that 0.4.1 doesn't give. `reconciliation.deliver.due-alerts` has a new first step, a
     read before its alerts' time. No other existing vector changed.
   - MenuBar no longer orders its replans and deliveries, and logs what became of each alert that

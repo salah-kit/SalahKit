@@ -310,8 +310,8 @@
     /// withdraws a request that the system still hasn't begun with, so that the two can't meet.
     ///
     /// Cancelling the task doesn't end the wait, or the alert could get lost. But when the Mac
-    /// sleeps for five minutes or more meanwhile, or the system suspends the app that long,
-    /// `deliver` skips the alert.
+    /// sleeps for five minutes or more meanwhile, or the system suspends the app that long, it's
+    /// too late, and `deliver` skips the alert.
     ///
     /// - Throws: ``NotificationSchedulerError`` for an alert of another namespace or a repeated
     ///   identity, before any call to the center.

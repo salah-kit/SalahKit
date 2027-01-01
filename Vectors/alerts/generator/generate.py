@@ -843,8 +843,8 @@ RECON_FILES = {
             "reconciled toward the latest plan.",
     "deliver": "Delivering due alerts (RFC 0003 §4.5): posted at once unless pending or "
                "already delivered.",
-    "center": "The center's alerts (RFC 0003 §4.5): one banner for an alert the center has, "
-              "whatever its lists say, and none lost.",
+    "center": "The center's alerts (RFC 0003 §4.5): an alert the center has gets one banner, "
+              "whatever its lists say, and deliver posts the others unless it's too late.",
 }
 
 SCHEDULER = {"identifierPrefix": "salah.", "namespace": "prayers", "threadIdentifier": "prayers",
@@ -1535,8 +1535,8 @@ MAGHRIB_ALERT = a(f"{D}/maghrib/atTime", MAGHRIB)
 
 def center_vectors():
     """The center's alerts (RFC 0003 §4.5). The center begins with a request at its time, and the
-    alert comes out half a second later (Vectors/README.md). An alert gets one banner, except in
-    the vectors whose center rejects its request, doesn't keep it or doesn't allow alerts.
+    alert comes out half a second later (Vectors/README.md). `shown` has the banners that a person
+    gets in each vector.
     """
     morning = {"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": MORNING}
     # The engine's wake-up reports an alert 0.15 seconds after its fire date (RFC 0003 §4.6).
@@ -1798,9 +1798,17 @@ def center_vectors():
           "RFC 0003 §4.5 Looking again: a request that was pending at the last read.",
           [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00", "late": 99}],
           center={"failReads": list(range(33, 64))})
+    recon("center", "reconciliation.center.withdrawn-and-no-later-look-can-read",
+          "The 30th look withdraws Asr's request, and from the 31st on every pending read fails. "
+          "The last read that didn't throw listed the request, but deliver has withdrawn it since. "
+          "So the alert isn't the center's any more, and deliver posts it after the last look.",
+          "RFC 0003 §4.5 Looking again: a request that deliver hasn't withdrawn since.",
+          [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00", "late": 99}],
+          center={"failReads": list(range(34, 64))})
     recon("center", "reconciliation.center.only-the-last-look-can-read",
-          "The same, but the 60th look can read again, and still finds Asr's request overdue. It's "
-          "the last look, so it withdraws nothing, and the alert stays the center's.",
+          "Every pending read from the 30th look to the 59th fails. The 60th look can read again, "
+          "and still finds Asr's request overdue. It's the last look, so it withdraws nothing, and "
+          "the alert stays the center's.",
           "RFC 0003 §4.5 Looking again: no withdrawal after the last look.",
           [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00", "late": 99}],
           center={"failReads": list(range(33, 63))})

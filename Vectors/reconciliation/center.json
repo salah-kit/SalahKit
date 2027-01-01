@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "The center's alerts (RFC 0003 §4.5): one banner for an alert the center has, whatever its lists say, and none lost.",
+  "description": "The center's alerts (RFC 0003 §4.5): an alert the center has gets one banner, whatever its lists say, and deliver posts the others unless it's too late.",
   "vectors": [
     {
       "id": "reconciliation.center.on-time",
@@ -4890,8 +4890,247 @@
       }
     },
     {
+      "id": "reconciliation.center.withdrawn-and-no-later-look-can-read",
+      "description": "The 30th look withdraws Asr's request, and from the 31st on every pending read fails. The last read that didn't throw listed the request, but deliver has withdrawn it since. So the alert isn't the center's any more, and deliver posts it after the last look.",
+      "provenance": "RFC 0003 §4.5 Looking again: a request that deliver hasn't withdrawn since.",
+      "input": {
+        "scheduler": {
+          "identifierPrefix": "salah.",
+          "namespace": "prayers",
+          "threadIdentifier": "prayers",
+          "deliveredRetention": 172800
+        },
+        "center": {
+          "failReads": [
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63
+          ]
+        },
+        "steps": [
+          {
+            "apply": {
+              "namespace": "prayers",
+              "coveredUntil": "2026-06-04T00:00:00+03:00",
+              "alerts": [
+                {
+                  "id": "2026-06-02/asr/atTime",
+                  "fireDate": "2026-06-02T15:35:00+03:00"
+                },
+                {
+                  "id": "2026-06-02/maghrib/atTime",
+                  "fireDate": "2026-06-02T19:00:00+03:00"
+                }
+              ]
+            },
+            "now": "2026-06-02T06:00:00+03:00"
+          },
+          {
+            "deliver": [
+              {
+                "id": "2026-06-02/asr/atTime",
+                "fireDate": "2026-06-02T15:35:00+03:00"
+              }
+            ],
+            "now": "2026-06-02T15:36:00+03:00",
+            "late": 99
+          }
+        ]
+      },
+      "expected": {
+        "reports": [
+          {
+            "superseded": false,
+            "verifiedAt": "2026-06-02T06:00:00+03:00",
+            "confirmed": [
+              {
+                "id": "2026-06-02/asr/atTime",
+                "fireDate": "2026-06-02T15:35:00+03:00"
+              },
+              {
+                "id": "2026-06-02/maghrib/atTime",
+                "fireDate": "2026-06-02T19:00:00+03:00"
+              }
+            ],
+            "failures": {},
+            "confirmedCoveredUntil": "2026-06-04T00:00:00+03:00"
+          },
+          {
+            "posted": [
+              {
+                "id": "2026-06-02/asr/atTime",
+                "fireDate": "2026-06-02T15:35:00+03:00"
+              }
+            ],
+            "skipped": [],
+            "failures": {}
+          }
+        ],
+        "pending": [
+          {
+            "id": "salah.prayers/2026-06-02/maghrib/atTime",
+            "fireDate": "2026-06-02T19:00:00+03:00",
+            "title": "maghrib",
+            "body": "v1 atTime",
+            "thread": "prayers"
+          }
+        ],
+        "delivered": [
+          {
+            "id": "salah.prayers/2026-06-02/asr/atTime",
+            "date": "2026-06-02T15:36:30+03:00"
+          }
+        ],
+        "calls": [
+          "authorizationStatus",
+          "pendingRequests",
+          "deliveredNotifications",
+          {
+            "add": "salah.prayers/2026-06-02/asr/atTime",
+            "fireDate": "2026-06-02T15:35:00+03:00"
+          },
+          {
+            "add": "salah.prayers/2026-06-02/maghrib/atTime",
+            "fireDate": "2026-06-02T19:00:00+03:00"
+          },
+          "pendingRequests",
+          "authorizationStatus",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          "pendingRequests",
+          "deliveredNotifications",
+          {
+            "removePending": [
+              "salah.prayers/2026-06-02/asr/atTime"
+            ]
+          },
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          "pendingRequests",
+          {
+            "addImmediate": "salah.prayers/2026-06-02/asr/atTime"
+          }
+        ],
+        "shown": [
+          "salah.prayers/2026-06-02/asr/atTime"
+        ]
+      }
+    },
+    {
       "id": "reconciliation.center.only-the-last-look-can-read",
-      "description": "The same, but the 60th look can read again, and still finds Asr's request overdue. It's the last look, so it withdraws nothing, and the alert stays the center's.",
+      "description": "Every pending read from the 30th look to the 59th fails. The 60th look can read again, and still finds Asr's request overdue. It's the last look, so it withdraws nothing, and the alert stays the center's.",
       "provenance": "RFC 0003 §4.5 Looking again: no withdrawal after the last look.",
       "input": {
         "scheduler": {

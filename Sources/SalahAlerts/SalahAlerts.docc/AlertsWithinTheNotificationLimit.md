@@ -172,13 +172,14 @@ alerts the system accepted. Keep one scheduler for as long as your app runs, and
 plan when the app starts: a new scheduler learns what the system has from its first call.
 
 Sometimes nothing tells whether an alert is on its way: when the app was started again after the
-alert's time, or when the system is behind after a sleep or a clock change, with the request still
-pending past its time. Then `deliver` posts the other alerts at once and looks for this one for
-about 30 seconds before it posts it. After 15 seconds it withdraws a request that the system
-hasn't begun with, so that the two can't meet. Other calls run meanwhile, but this one takes that
-long to return, so give it a task of its own, as above. Cancelling that task doesn't end the wait.
-If the Mac sleeps for five minutes or more meanwhile, `deliver` skips the alert, because it's too
-late for it.
+alert's time, when the system is behind after a sleep or a clock change, with the request still
+pending past its time, or when a setting has moved the alert and the system doesn't list the
+notification for its other time. Then `deliver` posts the other alerts at once and looks for this
+one for about 30 seconds before it posts it. After 15 seconds it withdraws a request that the
+system hasn't begun with, so that the two can't meet. Other calls run meanwhile, but this one
+takes that long to return, so give it a task of its own, as above. Cancelling that task doesn't
+end the wait. If the Mac sleeps for five minutes or more meanwhile, or the system suspends the
+app that long, it's too late, and `deliver` skips the alert.
 
 ``InProcessAlertEngine/preferredAlert(among:)`` picks one sound when several alerts fall due
 together. Include the catch-up interval in the engine's range, as above.
@@ -236,11 +237,12 @@ mark can exclude an early-reported occurrence whose system request hasn't delive
   the center. The next `apply` reconciles again; the report says what's there now.
 - **Several writers.** Designate one process and one scheduler per namespace. A widget or
   extension asks that owner to replan.
-- **One notification in every case.** Nobody shows an alert when your app quits within the 15
-  seconds after `deliver` has withdrawn a request that the system didn't get to, or when the system
-  never shows an alert it has taken. The same goes for a delivery that takes the system longer than
-  `deliver` looks for it. And when your app was started again and the person has cleared an alert
-  before `deliver` finds it, the alert comes a second time.
+- **One notification in every case.** Nobody shows an alert when your app quits, or the Mac sleeps
+  for five minutes or more, while `deliver` looks for one that the system doesn't have, such as
+  one that the plan left out or whose request `deliver` has withdrawn. An alert is also lost when
+  the system has taken it and never shows it, or takes longer to deliver it than `deliver` looks
+  for it. And when your app was started again and the person has cleared an alert before `deliver`
+  finds it, the alert comes a second time.
 - **Delivery.** The system decides what is shown and heard: Focus, notification settings and
   sound limits apply.
 
