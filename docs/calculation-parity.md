@@ -304,13 +304,13 @@ The Dhuhr minute is systematic, not rounding: adhan-swift adds it for those four
 
 ## Salah's choices
 
-SalahCalculation leaves some policy to the app. Salah's 1.1 releases make these choices. They don't change SalahTimes' presets, and another app doesn't have to make the same ones.
+SalahCalculation leaves some policy to the app. Salah's 0.2 releases make these choices. They don't change SalahTimes' presets, and another app doesn't have to make the same ones.
 
 - **Ramadan Isha.** Salah's delayed-Isha setting defaults to on and sets an interval-based Isha to 120 minutes during Ramadan, Qatar's included. Turning it off keeps the method's interval. Qatar's official 1447 timetable keeps 90 minutes (`METHODS.md`, "Qatar"); the 120 minutes there is Salah's setting, not a claim about that calendar. Salah kept the setting it had with adhan-swift rather than move its users' times silently. SalahTimes leaves the rule off unless an app opts in.
 - **Maghrib and Isha at one instant.** Salah shows the Isha that SalahCalculation reports missing as unavailable under the selected rule, as [Times only one library gives](#times-only-one-library-gives) describes.
 - **Country table.** Salah keeps its own country-to-method table. SalahTimes' sourced suggestions are a separate API; adopting them would change methods and prayer times in several countries ([section 4](#4-country-suggestions)).
 
-These choices are implemented in [CalculationChoices](https://github.com/salah-kit/Salah/blob/1.1.1/Salah/Core/Preferences/CalculationChoices.swift) and [MethodPreference](https://github.com/salah-kit/Salah/blob/1.1.1/Salah/Core/Preferences/PreferenceEnums.swift), with the adapter's ordering contract in [CalculationSource](https://github.com/salah-kit/SalahKit/blob/0.4.0/Sources/SalahCalculation/CalculationSource.swift).
+These choices are implemented in [CalculationChoices](https://github.com/salah-kit/Salah/blob/0.2.1/Salah/Core/Preferences/CalculationChoices.swift) and [MethodPreference](https://github.com/salah-kit/Salah/blob/0.2.1/Salah/Core/Preferences/PreferenceEnums.swift), with the adapter's ordering contract in [CalculationSource](https://github.com/salah-kit/SalahKit/blob/0.4.0/Sources/SalahCalculation/CalculationSource.swift).
 
 ## What was compared
 
