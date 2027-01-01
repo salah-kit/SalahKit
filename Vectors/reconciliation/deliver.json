@@ -4,7 +4,7 @@
   "vectors": [
     {
       "id": "reconciliation.deliver.due-alerts",
-      "description": "At 19:46 the app passes four alerts. Isha's before-reminder was left out of the plan and is posted at once. Maghrib's after-reminder still has its pending request and is skipped. Maghrib's alert was delivered at 19:00 and is skipped. Dhuhr's after-reminder moved to 19:45 after its earlier occurrence was delivered at 12:24, so it is posted, and its new delivery replaces the old one.",
+      "description": "The app's first call, at 19:40, passes no alerts. At 19:46 it passes four. Isha's before-reminder was left out of the plan and is posted at once. Maghrib's after-reminder still has its pending request and is skipped. Maghrib's alert was delivered at 19:00 and is skipped. Dhuhr's after-reminder moved to 19:45 after its earlier occurrence was delivered at 12:24, so it is posted, and its new delivery replaces the old one.",
       "provenance": "RFC 0003 §4.5 Delivering due alerts; Salah's characterization test catchUpWindows (salah-kit/Salah at a0206dd): caught-up alerts get an immediate request.",
       "input": {
         "scheduler": {
@@ -36,6 +36,10 @@
         },
         "steps": [
           {
+            "deliver": [],
+            "now": "2026-06-02T19:40:00+03:00"
+          },
+          {
             "deliver": [
               {
                 "id": "2026-06-02/isha/before",
@@ -60,6 +64,11 @@
       },
       "expected": {
         "reports": [
+          {
+            "posted": [],
+            "skipped": [],
+            "failures": {}
+          },
           {
             "posted": [
               {
@@ -108,6 +117,9 @@
           }
         ],
         "calls": [
+          "authorizationStatus",
+          "pendingRequests",
+          "deliveredNotifications",
           "authorizationStatus",
           "pendingRequests",
           "deliveredNotifications",

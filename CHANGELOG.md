@@ -49,6 +49,40 @@ All notable changes to this project are documented here. The format follows
   `-u-nu-` value matches the script has lost the value; build it with `Locale.Components` or
   `@numbers=` instead.
 
+- An app that keeps running shows one notification for each alert
+  ([#72](https://github.com/salah-kit/SalahKit/issues/72)).
+  `NotificationScheduler.deliver(_:content:)` posted every alert that macOS listed as neither
+  pending nor delivered. But macOS lists an alert as neither while it delivers it, usually for
+  less than a second and on a busy Mac for more than ten. An app that posted the alert at that
+  moment lost both notifications, the system's and its own, or got two if its notifications are
+  quiet. An alert that the person had cleared could come a second time. The scheduler now
+  remembers the alerts the system accepted, leaves those to it, and posts the others at once as
+  before. So keep one scheduler for as long as the app runs
+  ([RFC 0003](docs/rfcs/0003-alerts.md), §4.5 and §10.5).
+  - From 2.5 seconds before its time, `apply` leaves an alert that the system has to it: it
+    doesn't remove its request or add it again. The report lists such an alert as neither
+    confirmed nor failed, and `confirmedCoveredUntil` doesn't end at it.
+  - An app can apply a new plan and deliver the same schedule's due alerts in either order; until
+    now an alert could be lost when `deliver` ran first. `deliver` no longer skips an alert
+    because of a pending request for a later time, such as one from before a setting moved the
+    alert. It posts the alert, which replaces that request.
+  - `deliver` can take about 30 seconds to return. Right after the app was started again, when the
+    system is behind after a sleep or a clock change, or when a setting has moved an alert, nothing
+    may tell whether the alert is on its way. Then `deliver` looks for it that long, while other
+    calls run, before it posts it. Halfway it withdraws a request that the system hasn't begun
+    with. Cancelling the task doesn't end this. When the Mac sleeps for five minutes or more
+    meanwhile, or the system suspends the app that long, it's too late, and `deliver` skips the
+    alert.
+  - Some limits remain (§4.5). An alert is lost when the app quits within the 15 seconds after such
+    a withdrawal, when the system never shows an alert it has taken, or when it takes longer to
+    deliver one than `deliver` looks for it. And an alert comes a second time when the app was
+    started again and the person has cleared it before `deliver` finds it.
+  - New vectors in `Vectors/reconciliation/center.json` pin these results: 46 of the 62 are
+    results that 0.4.1 doesn't give. `reconciliation.deliver.due-alerts` has a new first step, a
+    read before its alerts' time. No other existing vector changed.
+  - MenuBar no longer orders its replans and deliveries, and logs what became of each alert that
+    came due.
+
 ## [0.4.1] - 2026-10-23
 
 ### Fixed

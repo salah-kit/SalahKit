@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from model import (
-    KINDS, ORDER, Center, Clock, FixedDays, PlanningError, Timetable, alert_schedule,
+    KINDS, ORDER, Center, Clock, FixedDays, Memory, PlanningError, Timetable, alert_schedule,
     apply_plan, deliver_alerts, iso, notification_plan, parse_instant,
     retained_notification_exclusions,
 )
@@ -843,6 +843,8 @@ RECON_FILES = {
             "reconciled toward the latest plan.",
     "deliver": "Delivering due alerts (RFC 0003 §4.5): posted at once unless pending or "
                "already delivered.",
+    "center": "The center's alerts (RFC 0003 §4.5): one banner for an alert the center has, "
+              "whatever its lists say, and none lost.",
 }
 
 SCHEDULER = {"identifierPrefix": "salah.", "namespace": "prayers", "threadIdentifier": "prayers",
@@ -881,6 +883,7 @@ def recon(file, vid, text, provenance, steps, center=None, scheduler=None, zone=
     center = center or {}
     clock = Clock(t(steps[0]["now"]))
     model = Center(center, clock)
+    memory = Memory()
     reports = []
     index = 0
     while index < len(steps):
@@ -888,14 +891,24 @@ def recon(file, vid, text, provenance, steps, center=None, scheduler=None, zone=
         group = [step]
         while index + len(group) < len(steps) and steps[index + len(group)].get("duringPrevious"):
             group.append(steps[index + len(group)])
+        if step.get("late"):
+            assert index, "a center is late with what came due since the step before"
+            model.fall_behind(step["late"])
         clock.value = t(step["now"])
-        clock.read_back = t(step.get("readBackAt", step["now"]))
+        clock.read_back = t(step["readBackAt"]) if "readBackAt" in step else None
+        if step.get("restart"):
+            memory = Memory()
+        if step.get("lost"):
+            model.lose(step["lost"])
+        if step.get("cleared"):
+            model.clear()
         if len(group) == 1:
             model.begin_batch()
             if "apply" in step:
-                reports.append(apply_plan(scheduler, model, step["apply"], step.get("wording", "v1")))
+                reports.append(apply_plan(scheduler, memory, model, step["apply"],
+                                          step.get("wording", "v1")))
             else:
-                reports.append(deliver_alerts(scheduler, model, step["deliver"],
+                reports.append(deliver_alerts(scheduler, memory, model, step["deliver"],
                                               step.get("wording", "v1")))
         else:
             # The first batch makes `suspendAtCall` calls. A plan that validation rejects never
@@ -905,12 +918,12 @@ def recon(file, vid, text, provenance, steps, center=None, scheduler=None, zone=
             assert all("readBackAt" not in s for s in group), group
             later = []
             for step_ in group[1:]:
-                rejected = apply_plan(scheduler, Center({}, clock), step_["apply"], "v1") \
+                rejected = apply_plan(scheduler, Memory(), Center({}, clock), step_["apply"], "v1") \
                     if not valid_plan(scheduler, step_["apply"]) else None
                 later.append((step_, rejected))
             valid = [s for s, rejected in later if rejected is None]
             model.begin_batch(step["suspendAtCall"] if valid else None)
-            first = apply_plan(scheduler, model, step["apply"], step.get("wording", "v1"))
+            first = apply_plan(scheduler, memory, model, step["apply"], step.get("wording", "v1"))
             if not valid:
                 assert not first.get("superseded"), first
             reports.append(first)
@@ -923,9 +936,11 @@ def recon(file, vid, text, provenance, steps, center=None, scheduler=None, zone=
                                     "confirmedCoveredUntil": None})
                 else:
                     model.begin_batch()
-                    reports.append(apply_plan(scheduler, model, step_["apply"],
+                    reports.append(apply_plan(scheduler, memory, model, step_["apply"],
                                               step_.get("wording", "v1")))
+        model.catch_up()
         index += len(group)
+    model.pass_time(every_delivery=True)
 
     def report_json(r):
         if "error" in r:
@@ -953,6 +968,8 @@ def recon(file, vid, text, provenance, steps, center=None, scheduler=None, zone=
         "delivered": [{"id": d, "date": iso(when, zone)} for d, when in model.delivered],
         "calls": [call_json(c) for c in model.calls],
     }
+    if file == "center":
+        expected["shown"] = model.shown
     inp = {"scheduler": scheduler, "center": center, "steps": steps}
     FILES.setdefault(("reconciliation", file), {"schemaVersion": 1,
                                                  "description": RECON_FILES[file], "vectors": []})
@@ -1330,14 +1347,16 @@ def reconciliation_vectors():
             "duringPrevious": True}])
 
     recon("deliver", "reconciliation.deliver.due-alerts",
-          "At 19:46 the app passes four alerts. Isha's before-reminder was left out of the plan "
+          "The app's first call, at 19:40, passes no alerts. At 19:46 it passes four. Isha's "
+          "before-reminder was left out of the plan "
           "and is posted at once. Maghrib's after-reminder still has its pending request and is "
           "skipped. Maghrib's alert was delivered at 19:00 and is skipped. Dhuhr's "
           "after-reminder moved to 19:45 after its earlier occurrence was delivered at 12:24, so "
           "it is posted, and its new delivery replaces the old one.",
           "RFC 0003 §4.5 Delivering due alerts; Salah's characterization test catchUpWindows "
           "(salah-kit/Salah at a0206dd): caught-up alerts get an immediate request.",
-          [{"deliver": [a(f"{D}/isha/before", "2026-06-02T19:45:00+03:00"),
+          [{"deliver": [], "now": "2026-06-02T19:40:00+03:00"},
+           {"deliver": [a(f"{D}/isha/before", "2026-06-02T19:45:00+03:00"),
                         a(f"{D}/maghrib/after", "2026-06-02T19:50:00+03:00"),
                         a(f"{D}/maghrib/atTime", MAGHRIB),
                         a(f"{D}/dhuhr/after", "2026-06-02T19:45:00+03:00")],
@@ -1510,6 +1529,550 @@ def reconciliation_vectors():
             "now": "2026-06-02T15:36:30+03:00"}])
 
 
+ASR_ALERT = a(f"{D}/asr/atTime", ASR)
+MAGHRIB_ALERT = a(f"{D}/maghrib/atTime", MAGHRIB)
+
+
+def center_vectors():
+    """The center's alerts (RFC 0003 §4.5). The center begins with a request at its time, and the
+    alert comes out half a second later (Vectors/README.md). An alert gets one banner, except in
+    the vectors whose center rejects its request, doesn't keep it or doesn't allow alerts.
+    """
+    morning = {"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": MORNING}
+    # The engine's wake-up reports an alert 0.15 seconds after its fire date (RFC 0003 §4.6).
+    on_time = {"deliver": [ASR_ALERT], "now": f"{D}T15:35:00.150+03:00"}
+
+    recon("center", "reconciliation.center.on-time",
+          "The morning's plan has Asr's alert. At 15:35:00.150 the engine has reported it, and "
+          "the center is delivering it: the request isn't pending any more, and the alert comes "
+          "out at 15:35:00.500. The center has the alert, so it is skipped, and gets one banner. "
+          "A post at that moment would cost both.",
+          "RFC 0003 §4.5 The center's alerts, Delivering due alerts.",
+          [morning, on_time])
+    recon("center", "reconciliation.center.never-listed",
+          "The center shows Asr's alert and never lists it as delivered. An app has to expect "
+          "that when Notification Center is off for it. A minute later the alert is skipped all "
+          "the same.",
+          "RFC 0003 §4.5 The center's alerts: whatever the lists say.",
+          [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00"}],
+          center={"listsDelivered": False})
+    recon("center", "reconciliation.center.cleared-by-the-person",
+          "The person has cleared Asr's alert before the app passes it to deliver: neither list "
+          "has it, and it is skipped.",
+          "RFC 0003 §4.5 The center's alerts: whatever the lists say.",
+          [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00", "cleared": True}])
+    recon("center", "reconciliation.center.started-again-before-its-time",
+          "The app is started again at 15:30. Its new scheduler finds Asr's request pending and "
+          "adds nothing; it knows from that read that the center has the alert, and skips it at "
+          "15:35:00.150.",
+          "RFC 0003 §4.5 The center's alerts: a new scheduler learns them from its first pending "
+          "read.",
+          [morning,
+           {"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:30:00+03:00",
+            "restart": True},
+           on_time])
+    started = {"deliver": [ASR_ALERT], "now": f"{D}T15:35:00.150+03:00", "restart": True}
+    recon("center", "reconciliation.center.started-again-while-it-comes-out",
+          "The app is started again right after Asr's time, and its new scheduler reads the "
+          "pending requests for the first time at 15:35:00.150. They list Maghrib's, which an "
+          "earlier run has scheduled, so Asr's alert may be on its way too: deliver looks again. "
+          "Half a second later the alert is delivered, and deliver skips it.",
+          "RFC 0003 §4.5 The center's alerts (uncertain); Delivering due alerts (rule 7).",
+          [morning, started])
+    recon("center", "reconciliation.center.started-again-with-an-alert-left-out",
+          "The same start, but the plan had left Asr's alert out. The new scheduler can't know "
+          "that. It looks 60 times, and then posts the alert, 30 seconds after the report.",
+          "RFC 0003 §4.5 Delivering due alerts (rule 7); Looking again.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING}, started])
+    left_out = [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING}]
+    recon("center", "reconciliation.center.too-late-after-a-sleep",
+          "The plan had left Asr's alert out, and the app is started again right after its time. "
+          "While deliver pauses before its first look, the Mac goes to sleep, and the clock reads "
+          "15:40:00.150 then, exactly five minutes after the first read. The alert is too late: "
+          "it is skipped, and nothing more is read.",
+          "RFC 0003 §4.5 Looking again: too late after five minutes.",
+          left_out + [dict(started, readBackAt=f"{D}T15:40:00.150+03:00")])
+    recon("center", "reconciliation.center.not-too-late-after-a-sleep",
+          "The same, but the first look comes a tenth of a second sooner. It isn't too late, and "
+          "the next looks follow right after it, so deliver posts the alert in the end.",
+          "RFC 0003 §4.5 Looking again: too late after five minutes, counted from the last read.",
+          left_out + [dict(started, readBackAt=f"{D}T15:40:00.050+03:00")])
+    recon("center", "reconciliation.center.not-too-late-after-a-withdrawal",
+          "The center is late with Asr's alert as the Mac wakes at 15:36, and never gets to it. "
+          "The Mac sleeps again until 15:40:50. The 30th look withdraws the request, and "
+          "deliver posts the alert after the last one. By then more than five minutes have "
+          "passed since the call, but never between two looks.",
+          "RFC 0003 §4.5 Looking again: counted from the last read, so that a withdrawn alert "
+          "isn't given up.",
+          [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00",
+                     "readBackAt": f"{D}T15:40:50+03:00", "late": 99}])
+    recon("center", "reconciliation.center.too-late-and-still-pending",
+          "The center is late with Asr's alert as the Mac wakes at 15:36, and the Mac sleeps again "
+          "until 15:41. deliver leaves the request alone, and the center shows the alert in the "
+          "end.",
+          "RFC 0003 §4.5 Looking again: a request that is still pending stays the center's.",
+          [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00",
+                     "readBackAt": f"{D}T15:41:00+03:00", "late": 3}])
+    recon("center", "reconciliation.center.too-late-and-the-look-fails",
+          "The first look after the sleep fails, but its clock counts: the alert is too late.",
+          "RFC 0003 §4.5 Looking again: also one that throws.",
+          left_out + [dict(started, readBackAt=f"{D}T15:41:00+03:00")],
+          center={"failReads": [4]})
+    recon("center", "reconciliation.center.started-for-the-first-time",
+          "The first read of the app's first scheduler lists only a request of another namespace. "
+          "No earlier run has scheduled an alert, so nothing is on its way, and deliver posts "
+          "Asr's alert at once.",
+          "RFC 0003 §4.5 The center's alerts (uncertain): an owned request at the first read.",
+          [{"deliver": [ASR_ALERT], "now": f"{D}T15:35:00.150+03:00"}],
+          center={"pending": [pend("salah.other/2026-06-02/maghrib/atTime", MAGHRIB, "maghrib",
+                                   "v1 atTime")]})
+    recon("center", "reconciliation.center.started-again-and-the-first-read-fails",
+          "The app is started again at 15:30, and its first pending read fails. The next one, at "
+          "15:35:00.150, is the first that tells anything, and it comes after Asr's time. So "
+          "the alert may be on its way: deliver looks again, and finds it delivered.",
+          "RFC 0003 §4.5 The center's alerts (uncertain): a read that throws doesn't count.",
+          [morning, {"deliver": [], "now": f"{D}T15:30:00+03:00", "restart": True}, on_time],
+          center={"failReads": [3]})
+    recon("center", "reconciliation.center.its-own-requests-are-no-earlier-run",
+          "The app's first plan leaves Asr's alert out. Both its reads fail. The first read that "
+          "tells anything comes at 15:35:00.150 and lists Maghrib's request, but the scheduler "
+          "added that itself. Nothing is on its way, and deliver posts Asr's alert at once.",
+          "RFC 0003 §4.5 The center's alerts (uncertain): before the scheduler had added any.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:00+03:00"}, on_time],
+          center={"failReads": [1, 2]})
+    recon("center", "reconciliation.center.a-read-before-its-time-after-all",
+          "The app is started again while the clock is five minutes ahead, so its first read comes "
+          "at 15:38. The clock is set right, and the next read comes at 15:34, before Asr's time. "
+          "It doesn't list Asr's alert, which the plan left out. So the center doesn't have the "
+          "alert, and deliver posts it at once.",
+          "RFC 0003 §4.5 The center's alerts (uncertain): no pending read before the alert's "
+          "time.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING},
+           {"deliver": [], "now": f"{D}T15:38:00+03:00", "restart": True},
+           {"deliver": [], "now": f"{D}T15:34:00+03:00"}, on_time])
+    recon("center", "reconciliation.center.posted-early-by-an-earlier-run",
+          "The engine reports Asr's alert 1.5 seconds early, and deliver posts it, because the plan "
+          "left it out. The app is started again at 15:34:58.800, while the alert comes out, and "
+          "the engine reports it once more. The first read of the new scheduler comes when the "
+          "alert is already due, so it may be on its way: deliver looks again and finds it.",
+          "RFC 0003 §4.5 The center's alerts (uncertain): or the earlier run has posted it.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING},
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:34:58.500+03:00"},
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:34:58.800+03:00", "restart": True}])
+    recon("center", "reconciliation.center.started-again-when-it-became-due",
+          "The plan left Asr's alert out, and the app is started again. The first read of the new "
+          "scheduler comes exactly 2.5 seconds before the alert's time. An earlier run may have "
+          "posted the alert by then, so deliver looks for it, and posts it in the end.",
+          "RFC 0003 §4.5 The center's alerts (uncertain): more than 2.5 seconds before.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING},
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:34:57.500+03:00", "restart": True}])
+    recon("center", "reconciliation.center.started-again-before-it-was-due",
+          "The same, a tenth of a second sooner: nobody can have posted the alert yet, and no "
+          "request is pending for it, so deliver posts it at once.",
+          "RFC 0003 §4.5 The center's alerts (uncertain): more than 2.5 seconds before.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING},
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:34:57.400+03:00", "restart": True}])
+    recon("center", "reconciliation.center.new-right-after-a-start",
+          "The app is started again a second before Asr's time, with a plan that has the alert; the "
+          "earlier run's had left it out. The alert is uncertain, but its time is still ahead, so "
+          "the batch adds it. The center shows it at its time, and deliver skips it.",
+          "RFC 0003 §4.5 step 6: an uncertain alert is left to the center only once its time has "
+          "come.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING},
+           {"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:59+03:00",
+            "restart": True}, on_time])
+    recon("center", "reconciliation.center.a-due-request-is-not-removed",
+          "Exactly 2.5 seconds before Asr's time the app applies a plan without its alert, which "
+          "the engine has reported early. The request is due, so it isn't removed, and the "
+          "center shows it at its time. deliver skips it.",
+          "RFC 0003 §4.5 step 4; The center's alerts: due from 2.5 seconds before its time.",
+          [morning,
+           {"apply": plan([MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:57.500+03:00"}, on_time])
+    recon("center", "reconciliation.center.a-withdrawn-alert-is-posted",
+          "The same plan 2.6 seconds before Asr's time: the request isn't due yet, so it is "
+          "obsolete and removed. The center doesn't have the alert any more, and deliver posts "
+          "it at once.",
+          "RFC 0003 §4.5 step 4; The center's alerts: removing pending requests drops their "
+          "alerts.",
+          [morning,
+           {"apply": plan([MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:57.400+03:00"}, on_time])
+    recon("center", "reconciliation.center.a-due-alert-is-not-added-again",
+          "A second before Asr's time the wording changes. Maghrib's request is replaced. Asr's "
+          "is due and the center has it, so the alert is left to the center with its old words. "
+          "The report mentions it neither as confirmed nor as a failure, and the coverage "
+          "reaches the plan's.",
+          "RFC 0003 §4.5 step 6: not added when it is due and the center has it, whatever its "
+          "content; The report (left to the center).",
+          [morning,
+           {"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:59+03:00",
+            "wording": "v2"}, on_time])
+    recon("center", "reconciliation.center.a-due-alert-and-a-failed-read-back",
+          "The same change of wording, and the read-back fails. Maghrib's alert is unconfirmed "
+          "and the coverage unknown. Asr's alert is left to the center as before, so it has no "
+          "failure, and deliver skips it: a read that throws doesn't drop it.",
+          "RFC 0003 §4.5 The report (left to the center); The center's alerts: a read that "
+          "throws.",
+          [morning,
+           {"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:59+03:00",
+            "wording": "v2"}, on_time],
+          center={"failReads": [4]})
+    recon("center", "reconciliation.center.new-at-that-very-moment",
+          "Alerts are turned on a tenth of a second before Asr's time. The center accepts Asr's "
+          "request and is delivering it when the read-back at 15:35:00.100 doesn't list it. Its time "
+          "has come, so the center has it: deliver skips it.",
+          "RFC 0003 §4.5 The center's alerts: a read that doesn't confirm an add drops only an "
+          "alert whose time is after the read.",
+          [{"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:59.900+03:00",
+            "readBackAt": f"{D}T15:35:00.100+03:00"}, on_time])
+    recon("center", "reconciliation.center.late-center-then-apply-then-deliver",
+          "The Mac sleeps through Asr and wakes at 15:37. The center still has the request "
+          "pending when the app applies its new plan, which starts after the alert. The request "
+          "is due, so it isn't removed; the center shows it, and deliver skips it.",
+          "RFC 0003 §4.5 step 4, and the order of apply and deliver.",
+          [morning,
+           {"apply": plan([MAGHRIB_ALERT], COVER), "now": f"{D}T15:37:00+03:00", "late": 1},
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:37:00.200+03:00"}])
+    recon("center", "reconciliation.center.late-center-then-deliver-then-apply",
+          "The same wake, with deliver first. Asr's request is pending after its time, so the "
+          "center is late. deliver first posts Asr's after-reminder, which the plan left out. "
+          "Then it looks again, twice in vain. At the third look the request is gone, so the "
+          "center has taken Asr's alert, and deliver skips it. The new plan changes nothing about "
+          "either.",
+          "RFC 0003 §4.5 Delivering due alerts (rule 2), Looking again.",
+          [morning,
+           {"deliver": [ASR_ALERT, a(f"{D}/asr/after", f"{D}T15:36:00+03:00")],
+            "now": f"{D}T15:37:00+03:00", "late": 3},
+           {"apply": plan([MAGHRIB_ALERT], COVER), "now": f"{D}T15:37:02+03:00"}])
+    recon("center", "reconciliation.center.late-at-exactly-its-time",
+          "deliver runs at 15:35:00 exactly, and Asr's request is still pending. Its time has "
+          "come, so the center is late: deliver looks again, finds the request gone and skips the "
+          "alert.",
+          "RFC 0003 §4.5 Delivering due alerts (rule 2): from the request's time on.",
+          [morning, {"deliver": [ASR_ALERT], "now": ASR, "late": 1}])
+    recon("center", "reconciliation.center.late-center-and-overlapping-plans",
+          "The same wake, and the app plans twice. The second plan arrives while the first "
+          "batch reads the pending requests, so that batch stops there. Asr's request is still "
+          "pending at the second batch's first read, after which the center shows the alert. It "
+          "is due, so neither batch removes it, and deliver skips it.",
+          "RFC 0003 §4.5 The update pump; step 4.",
+          [morning,
+           {"apply": plan([MAGHRIB_ALERT], COVER), "now": f"{D}T15:37:00+03:00", "late": 2,
+            "suspendAtCall": 2},
+           {"apply": plan([MAGHRIB_ALERT], COVER), "now": f"{D}T15:37:00+03:00",
+            "duringPrevious": True},
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:37:00.200+03:00"}])
+    recon("center", "reconciliation.center.a-stuck-center",
+          "The center doesn't get to Asr's request at all. deliver looks 60 times, half a second "
+          "apart. After the 30th look it withdraws the request, so the center can't begin with it "
+          "any more, and after the 60th it posts the alert, which gets one banner.",
+          "RFC 0003 §4.5 Looking again: the withdrawal, the last look and the post.",
+          [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00", "late": 99}])
+    recon("center", "reconciliation.center.a-stuck-center-rejects-the-post",
+          "An earlier plan left Asr's request, and the center is stuck again. It rejects the "
+          "post too, and the report says so. deliver had withdrawn the request, so the center "
+          "doesn't have the alert any more, and a second deliver tries again at once. This center "
+          "rejects that request as well.",
+          "RFC 0003 §4.5 Looking again: a withdrawn request isn't the center's; The center's "
+          "alerts: an add that throws adds nothing.",
+          [{"deliver": [], "now": MORNING},
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00", "late": 99},
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:36:40+03:00"}],
+          center={"failAdds": [rid(f"{D}/asr/atTime")],
+                  "pending": [pend(rid(f"{D}/asr/atTime"), ASR, "asr", "v1 atTime")]})
+    recon("center", "reconciliation.center.begun-right-before-the-withdrawal",
+          "The center gets going right after the 30th look has read the pending requests, and "
+          "begins with Asr's. The withdrawal comes too late to stop it. The 31st look finds the "
+          "alert delivered, and deliver skips it.",
+          "RFC 0003 §4.5 Looking again: a withdrawal doesn't stop a delivery that has begun.",
+          [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00", "late": 31}])
+    recon("center", "reconciliation.center.a-look-that-can-not-read",
+          "The center is stuck, and the 30th look's pending read fails. That look tells nothing: "
+          "it makes no delivered read and withdraws nothing. The 31st look withdraws the request.",
+          "RFC 0003 §4.5 Looking again: a pending read that throws.",
+          [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00", "late": 99}],
+          center={"failReads": [33]})
+    recon("center", "reconciliation.center.no-later-look-can-read",
+          "The center is stuck, and from the 30th look on every pending read fails. The last read "
+          "that didn't throw still listed Asr's request, so the alert stays the center's: deliver "
+          "neither withdraws it nor posts it. It comes out when the center gets to it.",
+          "RFC 0003 §4.5 Looking again: a request that was pending at the last read.",
+          [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00", "late": 99}],
+          center={"failReads": list(range(33, 64))})
+    recon("center", "reconciliation.center.only-the-last-look-can-read",
+          "The same, but the 60th look can read again, and still finds Asr's request overdue. It's "
+          "the last look, so it withdraws nothing, and the alert stays the center's.",
+          "RFC 0003 §4.5 Looking again: no withdrawal after the last look.",
+          [morning, {"deliver": [ASR_ALERT], "now": f"{D}T15:36:00+03:00", "late": 99}],
+          center={"failReads": list(range(33, 63))})
+    recon("center", "reconciliation.center.late-with-the-alert-s-other-time",
+          "The Mac sleeps through Asr and wakes at 15:36, and the app finds that Asr's alert has "
+          "moved to 15:34. The center is late with the request of 15:35. It can begin with it at "
+          "any moment, so deliver looks again. At the second look the request is gone and the "
+          "alert delivered, after its new time, so deliver skips it.",
+          "RFC 0003 §4.5 Delivering due alerts (rule 2): the request for another time; Looking "
+          "again.",
+          [morning,
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:34:00+03:00")],
+            "now": f"{D}T15:36:00+03:00", "late": 2}])
+    recon("center", "reconciliation.center.a-posted-alert-is-not-repeated",
+          "The plan left Asr's alert out, so deliver posts it at once. A second deliver 0.15 "
+          "seconds later finds it on neither list, and skips it: the center has it from the "
+          "first.",
+          "RFC 0003 §4.5 The center's alerts: an immediate request counts with its alert's time.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING}, on_time,
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:35:00.300+03:00"}])
+    recon("center", "reconciliation.center.a-failed-post-is-tried-again",
+          "The plan left Asr's alert out, and the center rejects the request that deliver posts. "
+          "The center doesn't have the alert, so a second deliver tries again. This center "
+          "rejects that request too.",
+          "RFC 0003 §4.5 The center's alerts: an add that throws adds nothing.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING}, on_time,
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:35:10+03:00"}],
+          center={"failAdds": [rid(f"{D}/asr/atTime")]})
+    recon("center", "reconciliation.center.posted-early-and-then-planned",
+          "The engine reports Asr's alert a second early, after a wake, and no plan had it: "
+          "deliver posts it. The new plan has it, since it is still ahead. It is left to the "
+          "center, which has it: it isn't added, and the report doesn't mention it.",
+          "RFC 0003 §4.5 step 6; The report (left to the center).",
+          [{"deliver": [ASR_ALERT], "now": f"{D}T15:34:59+03:00"},
+           {"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:59.200+03:00"}])
+    recon("center", "reconciliation.center.an-alert-the-center-did-not-keep",
+          "A plan is applied a second before Asr's time, and the center accepts Asr's request "
+          "without keeping it. The read-back doesn't list it before its time, so the center "
+          "doesn't have it: deliver posts it. This center doesn't keep the second request "
+          "either, so no banner comes out.",
+          "RFC 0003 §4.5 The center's alerts: the next pending read has to confirm an add, due "
+          "or not.",
+          [{"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:59+03:00"},
+           on_time],
+          center={"dropAdds": [rid(f"{D}/asr/atTime")]})
+    recon("center", "reconciliation.center.a-superseded-add-is-confirmed-too",
+          "Two plans overlap two seconds before Asr's time. The center accepts the first one's "
+          "request for Asr without keeping it, and that batch stops before its read-back. The "
+          "second batch's first read doesn't list the request, so the center doesn't have the "
+          "alert, and the batch adds it again although it is due. The center doesn't keep that "
+          "request either.",
+          "RFC 0003 §4.5 The center's alerts: the next pending read has to confirm an add, "
+          "whichever batch makes it.",
+          [{"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:58+03:00",
+            "suspendAtCall": 4},
+           {"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:58+03:00",
+            "duringPrevious": True}],
+          center={"dropAdds": [rid(f"{D}/asr/atTime")]})
+    recon("center", "reconciliation.center.an-ignored-add-is-repeated",
+          "A plan moves Asr's alert from 15:45 to 15:35, two seconds before its new time. The "
+          "center accepts the request but keeps the older one. The read-back lists the "
+          "identifier at 15:45 only, so the center doesn't have the alert of 15:35, and the next "
+          "plan adds it again although it is due.",
+          "RFC 0003 §4.5 The center's alerts: an alert is known by its identifier and its time.",
+          [{"apply": plan([ASR_ALERT], COVER), "now": f"{D}T15:34:58+03:00"},
+           {"apply": plan([ASR_ALERT], COVER), "now": f"{D}T15:34:59+03:00"}],
+          center={"ignoreAdds": [rid(f"{D}/asr/atTime")],
+                  "pending": [pend(rid(f"{D}/asr/atTime"), f"{D}T15:45:00+03:00", "asr",
+                                   "v1 atTime")]})
+    recon("center", "reconciliation.center.a-read-notices-a-lost-request",
+          "Asr's request is confirmed in the morning, and by 15:00 it's gone, as when another "
+          "writer removes it. A deliver without alerts reads the pending requests then. They "
+          "don't list the request before its time, so the center doesn't have the alert any "
+          "more, and deliver posts it at 15:35:00.150.",
+          "RFC 0003 §4.5 The center's alerts: a read drops an alert it doesn't list, unless it is "
+          "due.",
+          [morning,
+           {"deliver": [], "now": f"{D}T15:00:00+03:00", "lost": [rid(f"{D}/asr/atTime")]},
+           on_time])
+    recon("center", "reconciliation.center.an-unconfirmed-alert-is-posted",
+          "The center accepts Asr's request in the morning without keeping it, and the read-back "
+          "fails. Nothing shows that the center has the alert, so deliver posts it at "
+          "15:35:00.150. This center doesn't keep that request either.",
+          "RFC 0003 §4.5 The center's alerts: the next pending read has to confirm an add; one "
+          "that throws doesn't.",
+          [morning, on_time],
+          center={"dropAdds": [rid(f"{D}/asr/atTime")], "failReads": [2]})
+    recon("center", "reconciliation.center.a-later-read-confirms-an-accepted-add",
+          "The morning's read-back fails, but the center has kept Asr's request. A deliver "
+          "without alerts reads the pending requests at 15:00 and finds it. So the center has "
+          "the alert, and deliver skips it at 15:35:00.150.",
+          "RFC 0003 §4.5 The center's alerts: a pending read adds every owned request it lists.",
+          [morning, {"deliver": [], "now": f"{D}T15:00:00+03:00"}, on_time],
+          center={"failReads": [2]})
+    recon("center", "reconciliation.center.a-failed-read-forgets-nothing",
+          "Asr's request is confirmed in the morning. At 15:00 a deliver without alerts can't "
+          "read the pending requests. That changes nothing: the center still has the alert, and "
+          "deliver skips it at 15:35:00.150.",
+          "RFC 0003 §4.5 The center's alerts: a read that throws drops only what it had to "
+          "confirm.",
+          [morning, {"deliver": [], "now": f"{D}T15:00:00+03:00"}, on_time],
+          center={"failReads": [3]})
+    recon("center", "reconciliation.center.a-moved-alert-is-another-occurrence",
+          "Asr's alert comes out at 15:35. At 15:36 the plan moves it to 15:41: that is another "
+          "occurrence, so its request is added, and it gets its own banner. deliver skips it at "
+          "15:41:00.150, and skips the first one when it is passed again.",
+          "RFC 0003 §4.5 The center's alerts: an alert is known by its identifier and its time.",
+          [morning, on_time,
+           {"apply": plan([a(f"{D}/asr/atTime", f"{D}T15:41:00+03:00"), MAGHRIB_ALERT], COVER),
+            "now": f"{D}T15:36:00+03:00"},
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:41:00+03:00")],
+            "now": f"{D}T15:41:00.150+03:00"},
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:41:30+03:00"}])
+    recon("center", "reconciliation.center.moved-while-it-comes-out",
+          "Asr's alert is coming out. At 15:35:00.300 the person changes a setting that moves it "
+          "to 15:33, and the engine reports it again. The center has the alert for 15:35 and "
+          "doesn't list it yet, so it may still be delivering it: deliver looks again. Half a "
+          "second later the alert is delivered, after its new time, and deliver skips it.",
+          "RFC 0003 §4.5 Delivering due alerts (rule 6); Looking again.",
+          [morning, on_time,
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:33:00+03:00")],
+            "now": f"{D}T15:35:00.300+03:00"}])
+    recon("center", "reconciliation.center.moved-after-it-came-out",
+          "Asr's alert has come out at 15:35 and is listed. At 15:37 it moves to 15:36, no plan "
+          "has it, and the engine reports it. The center isn't delivering the first one any more, "
+          "and the moved alert is another occurrence: deliver posts it at once.",
+          "RFC 0003 §4.5 Delivering due alerts (rule 6): a delivered notification can be the "
+          "other alert; The center's alerts: known by the identifier and the time.",
+          [morning, on_time,
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:36:00+03:00")],
+            "now": f"{D}T15:37:00+03:00"}])
+    recon("center", "reconciliation.center.moved-after-it-was-posted-early",
+          "No plan has Asr's alert, and the engine reports it 1.5 seconds early: deliver posts it, "
+          "and its notification is dated before the alert's time. At 15:37 the alert moves to "
+          "15:36. The first one is out, so deliver posts the moved alert at once.",
+          "RFC 0003 §4.5 Delivering due alerts (rule 6): a date from 2.5 seconds before the other "
+          "alert's time on.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING},
+           {"deliver": [ASR_ALERT], "now": f"{D}T15:34:58.500+03:00"},
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:36:00+03:00")],
+            "now": f"{D}T15:37:00+03:00"}])
+    recon("center", "reconciliation.center.moved-after-the-person-cleared-it",
+          "The same, but the person has cleared the first alert. Nothing shows that it has come "
+          "out, so deliver looks for 30 seconds, and then posts the moved alert.",
+          "RFC 0003 §4.5 Delivering due alerts (rule 6); Looking again: the last look.",
+          [morning, on_time,
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:36:00+03:00")],
+            "now": f"{D}T15:37:00+03:00", "cleared": True}])
+    recon("center", "reconciliation.center.moved-back-into-the-past",
+          "Asr's alert has come out at 15:35, and the person has cleared it. They move the alert "
+          "to 15:50, which a new plan gives to the center, and at 15:37 to 15:36. The center "
+          "isn't delivering anything, since a request for 15:50 is pending: deliver posts the "
+          "alert at once, and the post replaces that request.",
+          "RFC 0003 §4.5 Delivering due alerts (rules 6 and 8): a pending request for a later "
+          "time.",
+          [morning, on_time,
+           {"apply": plan([a(f"{D}/asr/atTime", f"{D}T15:50:00+03:00"), MAGHRIB_ALERT], COVER),
+            "now": f"{D}T15:36:30+03:00", "cleared": True},
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:36:00+03:00")],
+            "now": f"{D}T15:37:00+03:00"},
+           {"apply": plan([MAGHRIB_ALERT], COVER), "now": f"{D}T15:37:00.100+03:00"}])
+    recon("center", "reconciliation.center.moved-just-before-its-time",
+          "Asr's alert is planned for 15:35:00. Exactly 2.5 seconds before that the person moves "
+          "it to 15:34, and the engine reports it. The pending request is due: the center is about "
+          "to show the alert, so deliver skips it, and it comes out at 15:35.",
+          "RFC 0003 §4.5 Delivering due alerts (rule 3): a request for another time that is due.",
+          [morning,
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:34:00+03:00")],
+            "now": f"{D}T15:34:57.500+03:00"},
+           {"deliver": [], "now": f"{D}T15:35:30+03:00"}])
+    recon("center", "reconciliation.center.moved-twice-in-a-row",
+          "No plan has a reminder after Asr. At 15:40 the person sets one for three minutes after "
+          "Asr, which is due, so deliver posts it at once. 0.3 seconds later they set it to four "
+          "minutes. The center may still be delivering the first one, so deliver looks again, "
+          "finds it delivered and skips the alert.",
+          "RFC 0003 §4.5 Delivering due alerts (rule 6); The center's alerts: an immediate request "
+          "counts with its alert's time.",
+          [{"apply": plan([MAGHRIB_ALERT], COVER), "now": MORNING},
+           {"deliver": [a(f"{D}/asr/after", f"{D}T15:38:00+03:00")],
+            "now": f"{D}T15:40:00+03:00"},
+           {"deliver": [a(f"{D}/asr/after", f"{D}T15:39:00+03:00")],
+            "now": f"{D}T15:40:00.300+03:00"}])
+    recon("center", "reconciliation.center.moved-to-a-later-time-while-it-comes-out",
+          "Asr's alert is coming out. At 15:35:00.300 a new plan moves it to 15:41. The center "
+          "drops the delivery and shows the alert at its new time, and deliver skips it then.",
+          "RFC 0003 §4.5 An apply batch: a plan that moves an alert replaces its delivery.",
+          [morning, on_time,
+           {"apply": plan([a(f"{D}/asr/atTime", f"{D}T15:41:00+03:00"), MAGHRIB_ALERT], COVER),
+            "now": f"{D}T15:35:00.300+03:00"},
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:41:00+03:00")],
+            "now": f"{D}T15:41:00.150+03:00"}])
+    moved = a(f"{D}/asr/atTime", f"{D}T15:33:00+03:00")
+    later = {"deliver": [], "now": f"{D}T15:35:30+03:00"}
+    recon("center", "reconciliation.center.moved-into-the-past-then-deliver-then-apply",
+          "At 15:34 the person changes a setting, and Asr's alert moves from 15:35 to 15:33. The "
+          "engine reports it at once, and deliver comes before the new plan. The pending request "
+          "is the one of 15:35, so the center doesn't have the alert of 15:33: deliver posts it, "
+          "and the post replaces the request. Nothing more comes at 15:35.",
+          "RFC 0003 §4.5 Delivering due alerts: a pending request of another time doesn't count, "
+          "and posting the alert replaces it.",
+          [morning, {"deliver": [moved], "now": f"{D}T15:34:00+03:00"},
+           {"apply": plan([MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:00.100+03:00"}, later])
+    recon("center", "reconciliation.center.moved-into-the-past-then-apply-then-deliver",
+          "The same change, with the new plan first. It has no alert of Asr any more, so the "
+          "request of 15:35 is obsolete and removed. deliver posts the alert of 15:33, and "
+          "nothing more comes at 15:35.",
+          "RFC 0003 §4.5 step 4, and the order of apply and deliver.",
+          [morning, {"apply": plan([MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:00+03:00"},
+           {"deliver": [moved], "now": f"{D}T15:34:00.100+03:00"}, later])
+    recon("center", "reconciliation.center.a-stale-request-of-a-later-time",
+          "An older plan left Asr's request at 15:55. The morning's plan moves it to 15:35, and "
+          "the center rejects the new request. At 15:35:00.150 the old request is still pending, "
+          "but it isn't this alert's, so deliver doesn't skip the alert. This center rejects the "
+          "post too, and the report says so.",
+          "RFC 0003 §4.5 Delivering due alerts: a pending request of another time doesn't count.",
+          [morning, on_time],
+          center={"failAdds": [rid(f"{D}/asr/atTime")],
+                  "pending": [pend(rid(f"{D}/asr/atTime"), f"{D}T15:55:00+03:00", "asr",
+                                   "v1 atTime")]})
+    recon("center", "reconciliation.center.moved-away-and-back",
+          "Asr's after-reminder is planned for 15:36:00. At 15:35:58 the person moves it a minute "
+          "later, and a second after that back again. The first change replaced the request "
+          "before its time, so the center doesn't have the reminder of 15:36 any more: the second "
+          "plan adds it, and it comes out on time.",
+          "RFC 0003 §4.5 The center's alerts: an add drops the identifier's other alerts whose "
+          "time hasn't come.",
+          [{"apply": plan([a(f"{D}/asr/after", f"{D}T15:36:00+03:00")], COVER), "now": MORNING},
+           {"apply": plan([a(f"{D}/asr/after", f"{D}T15:37:00+03:00")], COVER),
+            "now": f"{D}T15:35:58+03:00"},
+           {"apply": plan([a(f"{D}/asr/after", f"{D}T15:36:00+03:00")], COVER),
+            "now": f"{D}T15:35:59+03:00"},
+           {"deliver": [a(f"{D}/asr/after", f"{D}T15:36:00+03:00")],
+            "now": f"{D}T15:36:00.150+03:00"}])
+    recon("center", "reconciliation.center.denied-removes-a-due-request",
+          "Notifications are denied a second before Asr's time. Without authorization every "
+          "owned request goes, a due one too.",
+          "RFC 0003 §4.5 step 4: every owned request when alerts aren't allowed.",
+          [{"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:59+03:00"}],
+          center={"authorization": "denied",
+                  "pending": [pend(rid(f"{D}/asr/atTime"), ASR, "asr", "v1 atTime"),
+                              pend(rid(f"{D}/maghrib/atTime"), MAGHRIB, "maghrib", "v1 atTime")]})
+    recon("center", "reconciliation.center.a-request-a-fraction-of-a-second-later",
+          "Asr's fire date is 15:35:00.250, so its request's time is 15:35:01. At 15:35:00.400 "
+          "the request is still pending and its time hasn't come: the center isn't late, and "
+          "deliver skips the alert without looking again.",
+          "RFC 0003 §4.5 Requests (rounded up); Delivering due alerts (rules 2 and 3).",
+          [{"apply": plan([a(f"{D}/asr/atTime", f"{D}T15:35:00.250+03:00")], COVER),
+            "now": MORNING},
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:35:00.250+03:00")],
+            "now": f"{D}T15:35:00.400+03:00"}])
+    recon("center", "reconciliation.center.a-fraction-of-a-second-and-never-listed",
+          "The same fire date, on a center that lists no alert. At 15:34 deliver skips the alert, "
+          "since the pending request for 15:35:01 is its own. At 15:35:01.150 the center has taken "
+          "the request, and deliver skips the alert without looking again.",
+          "RFC 0003 §4.5 Requests (rounded up); The center's alerts: an alert's time is its "
+          "request's.",
+          [{"apply": plan([a(f"{D}/asr/atTime", f"{D}T15:35:00.250+03:00")], COVER),
+            "now": MORNING},
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:35:00.250+03:00")],
+            "now": f"{D}T15:34:00+03:00"},
+           {"deliver": [a(f"{D}/asr/atTime", f"{D}T15:35:00.250+03:00")],
+            "now": f"{D}T15:35:01.150+03:00"}],
+          center={"listsDelivered": False})
+    recon("center", "reconciliation.center.clock-set-back-over-its-time",
+          "Right after Asr's alert has come out, the clock is set back to half a second before "
+          "its time. The new plan has the alert, since it is ahead again. It is due and the "
+          "center has it, so it isn't added, and there is no second banner.",
+          "RFC 0003 §4.5 step 6; The center's alerts: a read keeps a due alert it doesn't list.",
+          [morning, on_time,
+           {"apply": plan([ASR_ALERT, MAGHRIB_ALERT], COVER), "now": f"{D}T15:34:59.500+03:00"}])
+
+
 def main():
     schedule_vectors()
     gap_vectors()
@@ -1518,6 +2081,7 @@ def main():
     retained_vectors()
     error_vectors()
     reconciliation_vectors()
+    center_vectors()
     ids = [v["id"] for f in FILES.values() for v in f["vectors"]]
     assert len(ids) == len(set(ids)), "duplicate ids"
     for (folder, name), file in sorted(FILES.items()):

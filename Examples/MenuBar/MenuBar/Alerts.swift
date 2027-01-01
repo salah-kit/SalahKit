@@ -14,24 +14,23 @@ import os
 /// - ``NotificationScheduler`` gets the budgeted `NotificationPlan` of the next two weeks, so
 ///   alerts still arrive when the app isn't running.
 /// - When alerts come due, the engine's report goes to `deliver` (a banner for each alert the
-///   system won't show by itself) and the tone plays for the one alert that
+///   system doesn't show by itself) and the tone plays for the one alert that
 ///   `InProcessAlertEngine.preferredAlert(among:)`, the engine's default precedence, picks.
 ///
-/// The app replans when it starts, when the settings change, after the Mac wakes and when the
-/// clock changes (``handle(_:)``), when the engine's wake-up reports an alert late, and every
-/// twelve hours.
+/// The app keeps one scheduler while it runs, which remembers the alerts the system has. So an
+/// alert gets one banner whichever comes first, its time, the engine's report or a replan.
+///
+/// The app replans when it starts, when the settings change, after the Mac wakes, when the
+/// clock changes (``handle(_:)``), and every twelve hours.
 @MainActor
 @Observable
 final class AlertCoordinator {
   /// The namespace the app's requests live in.
   static let namespace = "prayers"
+  /// The prefix of the app's request identifiers.
+  static let identifierPrefix = "com.omarkhaled.salah.examples.MenuBar."
   /// How often the app replans while nothing else makes it.
   static let replanInterval: TimeInterval = 12 * 3_600
-  /// How long after an alert's fire date the engine's wake-up reports it on a Mac that's awake:
-  /// the engine arms it 0.15 seconds after the fire date, and `SystemAlertClock` wakes within
-  /// 0.75 seconds of that. A later report catches up, after a sleep or a busy moment. A sleep
-  /// that ends within this second looks like an on-time report.
-  static let onTimeReportDelay: TimeInterval = 1
 
   /// The latest schedule the engine follows; `nil` with alerts off.
   private(set) var engineSchedule: AlertSchedule?
@@ -53,9 +52,7 @@ final class AlertCoordinator {
   @ObservationIgnored private let replanClock: any AlertClock
   @ObservationIgnored private var engine: InProcessAlertEngine?
   @ObservationIgnored private var applyTask: Task<Void, Never>?
-  /// Set while the engine checks inside ``handle(_:)`` or ``replan()``, which apply a new plan
-  /// in the same turn, after anything it reports.
-  @ObservationIgnored private var applyFollows = false
+  @ObservationIgnored private var deliverTask: Task<Void, Never>?
   @ObservationIgnored private let diagnostics: Diagnostics?
   @ObservationIgnored private let budget: AlertBudget
   @ObservationIgnored private let logger = Logger(
@@ -86,7 +83,7 @@ final class AlertCoordinator {
     self.budget = budget
     self.diagnostics = diagnostics
     scheduler = NotificationScheduler(
-      identifierPrefix: "com.omarkhaled.salah.examples.MenuBar.", namespace: Self.namespace,
+      identifierPrefix: Self.identifierPrefix, namespace: Self.namespace,
       threadIdentifier: "prayers", center: center, now: schedulerNow)
     engine = InProcessAlertEngine(clock: clock) { [weak self] due in self?.alertsCameDue(due) }
   }
@@ -104,9 +101,7 @@ final class AlertCoordinator {
     // A previously early-reported alert may have delivered before a small rollback. The
     // engine retains this mark across every later replan; new early reports stay eligible.
     if event == .clockChange { engine?.excludeHandledOccurrencesFromNotifications() }
-    applyFollows = true
     engine?.resync()
-    applyFollows = false
     replan()
   }
 
@@ -124,9 +119,7 @@ final class AlertCoordinator {
       let engineSchedule = try planner.schedule(
         schedule, namespace: Self.namespace, from: now.addingTimeInterval(-5 * 60),
         to: now.addingTimeInterval(2 * 86_400), settings: preferences.settings(for:))
-      applyFollows = true
       engine?.update(engineSchedule)
-      applyFollows = false
       self.engineSchedule = preferences.enabled ? engineSchedule : nil
       // The system: two weeks of alerts, as many as the budget holds.
       let longSchedule = try planner.schedule(
@@ -157,6 +150,11 @@ final class AlertCoordinator {
     await applyTask?.value
   }
 
+  /// Waits until the scheduler has dealt with every alert that came due so far, for tests.
+  func waitForDelivery() async {
+    await deliverTask?.value
+  }
+
   private func apply(_ plan: NotificationPlan) {
     let content = AlertContent(strings: MenuBarStrings(language: settings.language))
     let previous = applyTask
@@ -183,35 +181,38 @@ final class AlertCoordinator {
         NowPlaying.Alert(
           prayer: alert.event.kind, observance: alert.event.observance, kind: alert.kind))
     }
-    // The engine's wake-up waits on a clock that counts time asleep, so at the end of a sleep it
-    // can report a caught-up alert before the app sees the wake. Replanning now, as the wake
-    // will, keeps `deliver` behind an `apply` planned from after the alert, whichever comes
-    // first.
-    let now = clock.now
-    if !applyFollows,
-      due.contains(where: { now.timeIntervalSince($0.fireDate) > Self.onTimeReportDelay })
-    {
-      replan()
+  }
+
+  /// Gives `due` to the scheduler, which posts a banner for each alert the system doesn't show by
+  /// itself, and logs what became of each.
+  private func deliver(_ due: [PlannedAlert]) {
+    let content = AlertContent(strings: MenuBarStrings(language: settings.language))
+    let previous = deliverTask
+    deliverTask = Task { [logger, scheduler] in
+      do {
+        let report = try await scheduler.deliver(due, content: content.make)
+        for alert in due {
+          let identifier = alert.id.requestIdentifier(prefix: Self.identifierPrefix)
+          let outcome = Self.outcome(of: alert, in: report)
+          logger.log("\(identifier, privacy: .public) \(outcome, privacy: .public)")
+        }
+      } catch {
+        logger.error("Delivering failed: \(String(describing: error), privacy: .public)")
+      }
+      // An earlier report may still wait for a system that's behind, and this one mustn't wait for
+      // it. Ending after it lets `waitForDelivery()` wait for them all.
+      await previous?.value
     }
   }
 
-  /// Posts banners for `due` once the plans applied so far have finished, including the one a
-  /// replan starts later in this turn.
-  ///
-  /// After a wake or a clock change, the engine reports an alert whose request the system may
-  /// still hold as pending, and then the app replans from the new moment. Delivering first would
-  /// skip the alert because its request is pending, and the replan's `apply` would then remove
-  /// that request, which is in the past: no banner at all. After the `apply`, `deliver` posts
-  /// the banner, or skips it when the system delivered the request meanwhile. When the engine's
-  /// own wake-up reports the alert late, before the app sees the wake, `alertsCameDue` starts
-  /// that replan.
-  private func deliver(_ due: [PlannedAlert]) {
-    let content = AlertContent(strings: MenuBarStrings(language: settings.language))
-    // The task starts after this turn on the main actor, when `applyTask` is the latest apply.
-    Task { [weak self, scheduler] in
-      await self?.applyTask?.value
-      _ = try? await scheduler.deliver(due, content: content.make)
-    }
+  /// What `deliver` did with an alert, for the log.
+  private static func outcome(
+    of alert: PlannedAlert, in report: NotificationDeliveryReport
+  ) -> String {
+    if let failure = report.failures[alert.id] { return "failed: \(failure)" }
+    if report.posted.contains(alert.occurrenceID) { return "posted" }
+    return "skipped: the system has it, an earlier report is still being dealt with, "
+      + "or it was too late after a sleep"
   }
 }
 
@@ -311,12 +312,24 @@ final class AppAlertClock: AlertClock {
 /// A notification center in memory: it allows alerts, keeps pending requests and delivered
 /// records, and shows nothing. For test runs (`-notifications memory`) and unit tests.
 ///
+/// An alert's time passes as it does on macOS, by the clock alone: the request leaves the pending
+/// requests, and half a second later the alert comes out and is listed as delivered. In between
+/// neither list has it, and a request added under its identifier costs the alert, and itself
+/// unless its time is still ahead.
+///
 /// `@unchecked Sendable`: every stored property is read and written only while `lock` is held.
 nonisolated final class MemoryNotificationCenter: AlertNotificationCenter, @unchecked Sendable {
+  /// How long it takes to deliver an alert.
+  private static let delivery: TimeInterval = 0.5
+
   private let lock = NSLock()
-  private var pending: [String: UNNotificationRequest] = [:]
+  /// The pending requests, in the order they were first added, and when the center got each.
+  private var pending: [(request: UNNotificationRequest, added: Date)] = []
   private var delivered: [DeliveredNotificationRecord] = []
-  private var order: [String] = []
+  /// The alerts whose delivery has begun and not ended.
+  private var delivering: [DeliveredNotificationRecord] = []
+  private var shown: [String] = []
+  private var behind = false
   private let now: @Sendable () -> Date
 
   init(now: @escaping @Sendable () -> Date = { Date() }) {
@@ -325,57 +338,106 @@ nonisolated final class MemoryNotificationCenter: AlertNotificationCenter, @unch
 
   /// The pending requests' identifiers, in the order they were first added.
   var pendingIdentifiers: [String] {
-    lock.withLock { order.filter { pending[$0] != nil } }
+    withTimePassed { pending.map(\.request.identifier) }
   }
 
-  /// The identifiers of the requests posted at once (without a trigger), in order.
+  /// The identifiers the delivered notifications list now, in order.
   var deliveredIdentifiers: [String] {
-    lock.withLock { delivered.map(\.identifier) }
+    withTimePassed { delivered.map(\.identifier) }
   }
 
-  /// Models the system delivering installed requests in one transition. A deferred banner
-  /// always sees either the pending request or its delivered record, never a gap between them.
-  func deliverPendingNotificationRequests(withIdentifiers identifiers: [String]) {
-    let date = now()
-    lock.withLock {
-      for identifier in identifiers {
-        guard pending.removeValue(forKey: identifier) != nil else { continue }
-        delivered.append(DeliveredNotificationRecord(identifier: identifier, date: date))
+  /// The identifier of each alert's banner, in the order macOS would have shown them, including
+  /// those that are coming out now: an alert shown twice is there twice.
+  var banners: [String] {
+    withTimePassed { shown + delivering.map(\.identifier) }
+  }
+
+  /// Whether the center hasn't got to the alerts that came due, as macOS may not have right after
+  /// a sleep. Their requests stay pending until it has.
+  var isBehind: Bool {
+    get { lock.withLock { behind } }
+    set {
+      withTimePassed {
+        let catchesUp = behind && !newValue
+        behind = newValue
+        // At once, since the clock may be set back before the next call.
+        if catchesUp { passTime(caughtUp: now()) }
       }
-      order.removeAll { pending[$0] == nil }
     }
   }
 
   func authorizationStatus() async -> UNAuthorizationStatus { .authorized }
 
   func pendingNotificationRequests() async throws -> [UNNotificationRequest] {
-    lock.withLock { order.compactMap { pending[$0] } }
+    withTimePassed { pending.map(\.request) }
   }
 
   func add(_ request: UNNotificationRequest) async throws {
-    let date = now()
-    lock.withLock {
-      if request.trigger == nil {
-        delivered.append(DeliveredNotificationRecord(identifier: request.identifier, date: date))
-      } else {
-        if pending[request.identifier] == nil { order.append(request.identifier) }
-        pending[request.identifier] = request
+    withTimePassed {
+      let date = now()
+      let index = pending.firstIndex { $0.request.identifier == request.identifier }
+      // The new request ends a delivery under its identifier, and is lost with it if the center
+      // would begin with it now.
+      let meetsDelivery = delivering.contains { $0.identifier == request.identifier }
+      delivering.removeAll { $0.identifier == request.identifier }
+      let isAhead = Self.fireDate(of: request).map { $0 > date } ?? false
+      if request.trigger != nil, isAhead || !meetsDelivery {
+        if let index { pending[index] = (request, date) } else { pending.append((request, date)) }
+        return
       }
+      if let index { pending.remove(at: index) }
+      if !meetsDelivery { begin(request.identifier, at: date) }
     }
   }
 
   func removePendingNotificationRequests(withIdentifiers identifiers: [String]) async {
-    lock.withLock {
-      for identifier in identifiers { pending[identifier] = nil }
-      order.removeAll { pending[$0] == nil }
-    }
+    withTimePassed { pending.removeAll { identifiers.contains($0.request.identifier) } }
   }
 
   func deliveredNotificationRecords() async -> [DeliveredNotificationRecord] {
-    lock.withLock { delivered }
+    withTimePassed { delivered }
   }
 
   func removeDeliveredNotifications(withIdentifiers identifiers: [String]) async {
-    lock.withLock { delivered.removeAll { identifiers.contains($0.identifier) } }
+    withTimePassed { delivered.removeAll { identifiers.contains($0.identifier) } }
+  }
+
+  /// Runs `body` on the center as it is now.
+  private func withTimePassed<Result>(_ body: () -> Result) -> Result {
+    lock.withLock {
+      passTime()
+      return body()
+    }
+  }
+
+  private func passTime(caughtUp: Date = .distantPast) {
+    let date = now()
+    if !behind {
+      // A delivery begins at the alert's time, or when the center got its request or caught up
+      // after it.
+      let due = pending.compactMap { request, added in
+        Self.fireDate(of: request).map { (request.identifier, max($0, added, caughtUp)) }
+      }.filter { $0.1 <= date }.sorted { ($0.1, $0.0) < ($1.1, $1.0) }
+      for (identifier, time) in due {
+        pending.removeAll { $0.request.identifier == identifier }
+        begin(identifier, at: time)
+      }
+    }
+    let ended = delivering.filter { $0.date.addingTimeInterval(Self.delivery) <= date }
+    delivering.removeAll { ended.contains($0) }
+    for record in ended {
+      shown.append(record.identifier)
+      delivered.removeAll { $0.identifier == record.identifier }
+      delivered.append(record)
+    }
+  }
+
+  private func begin(_ identifier: String, at date: Date) {
+    delivering.append(DeliveredNotificationRecord(identifier: identifier, date: date))
+  }
+
+  private static func fireDate(of request: UNNotificationRequest) -> Date? {
+    guard let trigger = request.trigger as? UNCalendarNotificationTrigger else { return nil }
+    return trigger.dateComponents.calendar?.date(from: trigger.dateComponents)
   }
 }

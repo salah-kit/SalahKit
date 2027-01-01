@@ -8,8 +8,8 @@ import UserNotifications
 @testable import MenuBar
 
 /// The app's wiring of SalahAlerts: the engine gets the uncapped schedule, the scheduler the
-/// budgeted plan, the tone follows the engine's precedence, and a wake or a clock change, posted
-/// to injected notification centers, catches up and replans.
+/// budgeted plan, the tone follows the engine's precedence, a wake or a clock change, posted to
+/// injected notification centers, catches up and replans, and each alert gets one banner.
 @Suite("Alerts")
 @MainActor
 struct AlertCoordinatorTests {
@@ -26,13 +26,18 @@ struct AlertCoordinatorTests {
     let systemCenter = NotificationCenter()
     let observer: SystemEventObserver
 
-    init(at date: Date, settings: MenuBarSettings, budget: AlertBudget = AlertBudget()) {
+    /// Starts the app at `date`, on a center of its own or on one that an earlier run of the app
+    /// has used.
+    init(
+      at date: Date, settings: MenuBarSettings, budget: AlertBudget = AlertBudget(),
+      center used: (MemoryNotificationCenter, TestTime)? = nil
+    ) {
       // One time for both clocks, as the app's two clocks share its AppClock.
-      let time = TestTime(date)
+      let time = used?.1 ?? TestTime(date)
       clock = time.makeClock()
       replanClock = time.makeClock()
       let shared = time.shared
-      center = MemoryNotificationCenter(now: { shared.value })
+      center = used?.0 ?? MemoryNotificationCenter(now: { shared.value })
       live = LiveState(
         player: player, storage: TestStorage.nowPlaying(), signal: TestStorage.signal(),
         widgetKinds: [], diagnostics: Diagnostics(storage: nil))
@@ -43,6 +48,13 @@ struct AlertCoordinatorTests {
       observer = SystemEventObserver(workspaceCenter: workspaceCenter, center: systemCenter) {
         coordinator.handle($0)
       }
+    }
+
+    /// The app quits: it sees no more events, and its engine no more alerts.
+    func quit() {
+      observer.cancel()
+      clock.wake(at: nil) {}
+      replanClock.wake(at: nil) {}
     }
   }
 
@@ -103,8 +115,8 @@ struct AlertCoordinatorTests {
     #expect(rig.coordinator.lastDue == [reminder])
     #expect(
       rig.live.nowPlaying?.alert == .init(prayer: .maghrib, observance: .ordinary, kind: .before))
-    #expect(
-      await eventually { rig.center.deliveredIdentifiers.contains(Self.identifier(reminder)) })
+    await rig.coordinator.waitForDelivery()
+    #expect(rig.center.banners.filter { $0 == Self.identifier(reminder) }.count == 1)
   }
 
   @Test("alerts due together play the tone the engine's precedence picks")
@@ -141,8 +153,79 @@ struct AlertCoordinatorTests {
     return identifier(alert)
   }
 
-  @Test("after a sleep through a prayer, the wake notification catches it up and replans")
-  func wake() async throws {
+  @Test("an alert on time gets one banner, while the system lists it nowhere")
+  func onTime() async throws {
+    let asr = try Fixture.event(.asr)
+    let rig = Rig(at: asr.time.addingTimeInterval(-60), settings: Self.settings(reminder: nil))
+    rig.coordinator.replan()
+    await rig.coordinator.waitForApply()
+    let request = try Self.asrAlert(rig)
+    #expect(rig.center.pendingIdentifiers.contains(request))
+
+    // The engine's wake-up, 0.15 seconds after the alert's time.
+    rig.clock.fire()
+    #expect(rig.coordinator.lastDue.map(Self.identifier) == [request])
+    #expect(!rig.center.pendingIdentifiers.contains(request))
+    #expect(!rig.center.deliveredIdentifiers.contains(request))
+    await rig.coordinator.waitForDelivery()
+    #expect(rig.center.banners == [request])
+    #expect(rig.player.plays.count == 1)
+
+    rig.clock.jump(to: asr.time.addingTimeInterval(1))
+    #expect(rig.center.deliveredIdentifiers == [request])
+    rig.coordinator.replan()
+    await rig.coordinator.waitForApply()
+    #expect(rig.center.banners == [request])
+  }
+
+  @Test("an alert that an earlier run of the app scheduled gets one banner")
+  func startedAgain() async throws {
+    let asr = try Fixture.event(.asr)
+    let first = Rig(at: asr.time.addingTimeInterval(-600), settings: Self.settings(reminder: nil))
+    first.coordinator.replan()
+    await first.coordinator.waitForApply()
+    let request = try Self.asrAlert(first)
+    first.quit()
+
+    first.clock.jump(to: asr.time.addingTimeInterval(-60))
+    let second = Rig(
+      at: first.clock.now, settings: Self.settings(reminder: nil),
+      center: (first.center, first.clock.time))
+    second.coordinator.replan()
+    await second.coordinator.waitForApply()
+    second.clock.fire()
+    #expect(second.coordinator.lastDue.map(Self.identifier) == [request])
+    await second.coordinator.waitForDelivery()
+    #expect(second.center.banners == [request])
+  }
+
+  @Test("an alert that comes out while the app is started again gets one banner")
+  func startedAgainWhileItComesOut() async throws {
+    let asr = try Fixture.event(.asr)
+    let first = Rig(at: asr.time.addingTimeInterval(-600), settings: Self.settings(reminder: nil))
+    first.coordinator.replan()
+    await first.coordinator.waitForApply()
+    let request = try Self.asrAlert(first)
+    first.quit()
+
+    // The system is delivering the alert and lists it nowhere. The engine catches it up.
+    first.clock.jump(to: asr.time.addingTimeInterval(0.2))
+    let second = Rig(
+      at: first.clock.now, settings: Self.settings(reminder: nil),
+      center: (first.center, first.clock.time))
+    second.coordinator.replan()
+    #expect(second.coordinator.lastDue.map(Self.identifier) == [request])
+    await second.coordinator.waitForApply()
+    // `deliver` looks for the alert, which is out by now.
+    second.clock.jump(to: asr.time.addingTimeInterval(1))
+    await second.coordinator.waitForDelivery()
+    #expect(second.center.banners == [request])
+  }
+
+  @Test(
+    "after a sleep through a prayer, the wake notification catches it up and replans",
+    arguments: [false, true])
+  func wake(theSystemIsBehind: Bool) async throws {
     let asr = try Fixture.event(.asr)
     let rig = Rig(at: asr.time.addingTimeInterval(-5 * 60), settings: Self.settings(reminder: nil))
     rig.coordinator.replan()
@@ -150,23 +233,32 @@ struct AlertCoordinatorTests {
     let request = try Self.asrAlert(rig)
     #expect(rig.center.pendingIdentifiers.contains(request))
     #expect(rig.clock.wakeDate.map { $0 > asr.time } == true)
-    // The Mac sleeps through Asr: the engine's wake-up doesn't run, and the system still holds
-    // Asr's request as pending (the in-memory center never delivers by itself).
+    // The Mac sleeps through Asr: the engine's wake-up doesn't run. The system shows the alert as
+    // the Mac wakes, or a little after the app has seen the wake.
+    rig.center.isBehind = theSystemIsBehind
     rig.clock.jump(to: asr.time.addingTimeInterval(2 * 60))
     rig.workspaceCenter.post(name: SystemEventObserver.didWake, object: nil)
     #expect(await eventually { rig.coordinator.lastDue.map(\.event.kind) == [.asr] })
     #expect(rig.live.nowPlaying?.alert?.prayer == .asr)
     #expect(rig.coordinator.replanCount == 2)
     #expect(rig.coordinator.plan?.effectiveRange.start == rig.clock.now)
-    // The replan removes the past request, and Asr's banner is posted after it.
-    #expect(await eventually { rig.center.deliveredIdentifiers == [request] })
+    if theSystemIsBehind {
+      try await Task.sleep(for: .milliseconds(150))
+      #expect(rig.center.pendingIdentifiers.contains(request), "the request is the system's")
+      rig.center.isBehind = false
+    }
+    await rig.coordinator.waitForDelivery()
+    await rig.coordinator.waitForApply()
+    #expect(rig.center.banners == [request])
     #expect(!rig.center.pendingIdentifiers.contains(request))
   }
 
   @Test(
     "after a sleep through a prayer, the engine's wake-up may report it before the wake",
-    arguments: [2 * 60, 1.5] as [TimeInterval])
-  func wakeUpBeforeTheWakeNotification(late: TimeInterval) async throws {
+    arguments: [2 * 60, 1.5] as [TimeInterval], [false, true])
+  func wakeUpBeforeTheWakeNotification(
+    late: TimeInterval, theSystemIsBehind: Bool
+  ) async throws {
     let asr = try Fixture.event(.asr)
     let rig = Rig(at: asr.time.addingTimeInterval(-5 * 60), settings: Self.settings(reminder: nil))
     rig.coordinator.replan()
@@ -175,43 +267,98 @@ struct AlertCoordinatorTests {
     #expect(rig.center.pendingIdentifiers.contains(request))
     // The Mac sleeps through Asr. The engine's wake-up waits on a clock that counts time asleep,
     // so it runs, late, as the Mac wakes, before the app sees the wake notification.
+    rig.center.isBehind = theSystemIsBehind
     rig.clock.jump(to: asr.time.addingTimeInterval(late))
     rig.clock.fire()
     #expect(rig.coordinator.lastDue.map(\.event.kind) == [.asr])
     #expect(rig.player.plays.count == 1)
     // `deliver`'s task runs and checks the center before the wake arrives.
     try await Task.sleep(for: .milliseconds(100))
-    let replans = rig.coordinator.replanCount
     rig.workspaceCenter.post(name: SystemEventObserver.didWake, object: nil)
-    #expect(await eventually { rig.coordinator.replanCount > replans })
+    #expect(await eventually { rig.coordinator.replanCount == 2 })
+    // The system shows the alert only after the new plan is in place.
     await rig.coordinator.waitForApply()
-    // A replan from after Asr removes its past request, and Asr's banner is posted after it.
-    #expect(await eventually { rig.center.deliveredIdentifiers == [request] })
+    rig.center.isBehind = false
+    await rig.coordinator.waitForDelivery()
+    #expect(rig.center.banners == [request])
     #expect(!rig.center.pendingIdentifiers.contains(request))
     #expect(rig.player.plays.count == 1)
   }
 
-  @Test("a clock change within the grace catches up; beyond it, the alert is skipped")
+  @Test("while the system is behind with an alert, another one gets its banner at once")
+  func anotherAlertDuringTheWait() async throws {
+    let asr = try Fixture.event(.asr)
+    let maghrib = try Fixture.event(.maghrib)
+    let rig = Rig(
+      at: asr.time.addingTimeInterval(-60), settings: Self.settings(),
+      budget: AlertBudget(maxPending: 1))
+    rig.coordinator.replan()
+    await rig.coordinator.waitForApply()
+    let request = try Self.asrAlert(rig)
+    #expect(rig.center.pendingIdentifiers == [request])
+    rig.center.isBehind = true
+    rig.clock.fire()
+    #expect(rig.coordinator.lastDue.map(Self.identifier) == [request])
+
+    // Maghrib's reminder isn't in the plan. `deliver` is still looking for Asr's alert.
+    rig.clock.advance(to: maghrib.time.addingTimeInterval(-10 * 60 + 1))
+    let reminder = try #require(rig.coordinator.lastDue.first)
+    #expect(reminder.event.kind == .maghrib && reminder.kind == .before)
+    #expect(await eventually(within: 3) { rig.center.banners == [Self.identifier(reminder)] })
+    #expect(rig.center.pendingIdentifiers == [request], "the request is the system's")
+
+    rig.center.isBehind = false
+    await rig.coordinator.waitForDelivery()
+    #expect(rig.center.banners == [Self.identifier(reminder), request])
+  }
+
+  @Test("a setting that moves an alert into the past gets it one banner, and none at the old time")
+  func movedIntoThePast() async throws {
+    let asr = try Fixture.event(.asr)
+    let rig = Rig(at: asr.time.addingTimeInterval(-60), settings: Self.settings(reminder: nil))
+    rig.coordinator.replan()
+    await rig.coordinator.waitForApply()
+    let request = try Self.asrAlert(rig)
+    #expect(rig.center.pendingIdentifiers.contains(request))
+
+    // Asr moves three minutes earlier, so it began two minutes ago.
+    var settings = Self.settings(reminder: nil)
+    settings.calculation.parameters.adjustments.asr = -3
+    rig.coordinator.update(settings: settings)
+    #expect(rig.coordinator.lastDue.map(Self.identifier) == [request])
+    await rig.coordinator.waitForDelivery()
+    await rig.coordinator.waitForApply()
+    #expect(rig.center.banners == [request])
+    rig.clock.jump(to: asr.time.addingTimeInterval(1))
+    #expect(rig.center.banners == [request])
+  }
+
+  @Test("a clock change within the grace catches up; beyond it, the app stays quiet")
   func clockChange() async throws {
     let asr = try Fixture.event(.asr)
     let late = Rig(at: asr.time.addingTimeInterval(-60), settings: Self.settings(reminder: nil))
     late.coordinator.replan()
+    await late.coordinator.waitForApply()
+    let request = try Self.asrAlert(late)
     late.clock.jump(to: asr.time.addingTimeInterval(6 * 60))
     late.systemCenter.post(name: .NSSystemClockDidChange, object: nil)
     #expect(await eventually { late.coordinator.replanCount == 2 })
     #expect(late.coordinator.lastDue.isEmpty, "five minutes is the at-time grace")
     #expect(late.player.plays.isEmpty)
+    await late.coordinator.waitForApply()
+    #expect(late.center.banners == [request], "the system's own")
 
     let onTime = Rig(at: asr.time.addingTimeInterval(-60), settings: Self.settings(reminder: nil))
     onTime.coordinator.replan()
     await onTime.coordinator.waitForApply()
-    let request = try Self.asrAlert(onTime)
     #expect(onTime.center.pendingIdentifiers.contains(request))
     onTime.clock.jump(to: asr.time.addingTimeInterval(3 * 60))
     onTime.systemCenter.post(name: .NSSystemClockDidChange, object: nil)
     #expect(await eventually { onTime.coordinator.lastDue.map(\.event.kind) == [.asr] })
     #expect(onTime.player.plays.count == 1)
-    #expect(await eventually { onTime.center.deliveredIdentifiers == [request] })
+    await onTime.coordinator.waitForDelivery()
+    await onTime.coordinator.waitForApply()
+    #expect(onTime.center.banners == [request])
   }
 
   @Test("a time zone change replans")
@@ -233,8 +380,9 @@ struct AlertCoordinatorTests {
 
     rig.clock.jump(to: asr.time.addingTimeInterval(1))
     rig.systemCenter.post(name: .NSSystemClockDidChange, object: nil)
-    #expect(await eventually { rig.center.deliveredIdentifiers == [request] })
-    #expect(rig.player.plays.count == 1)
+    #expect(await eventually { rig.player.plays.count == 1 })
+    await rig.coordinator.waitForDelivery()
+    #expect(rig.center.banners == [request])
 
     rig.clock.jump(to: asr.time.addingTimeInterval(-20 * 60))
     rig.systemCenter.post(name: .NSSystemClockDidChange, object: nil)
@@ -247,7 +395,8 @@ struct AlertCoordinatorTests {
 
     rig.clock.advance(to: asr.time.addingTimeInterval(1))
     #expect(rig.player.plays.count == 1)
-    #expect(rig.center.deliveredIdentifiers == [request])
+    await rig.coordinator.waitForDelivery()
+    #expect(rig.center.banners == [request])
   }
 
   @Test("an alert reported early keeps its pending request during a replan")
@@ -265,11 +414,16 @@ struct AlertCoordinatorTests {
     #expect(rig.player.plays.count == 1)
     #expect(rig.coordinator.plan?.alerts.contains { Self.identifier($0) == request } == true)
     #expect(rig.center.pendingIdentifiers.contains(request))
-    #expect(rig.center.deliveredIdentifiers.isEmpty)
+    #expect(rig.center.banners.isEmpty)
 
     rig.coordinator.replan()
     await rig.coordinator.waitForApply()
     #expect(rig.center.pendingIdentifiers.contains(request))
+    #expect(rig.player.plays.count == 1)
+
+    rig.clock.advance(to: asr.time.addingTimeInterval(1))
+    await rig.coordinator.waitForDelivery()
+    #expect(rig.center.banners == [request])
     #expect(rig.player.plays.count == 1)
   }
 
@@ -288,10 +442,9 @@ struct AlertCoordinatorTests {
     #expect(rig.player.plays.count == 1)
     #expect(rig.center.pendingIdentifiers.contains(request))
 
-    // T: model the system's delivery, which moves the request out of the pending list.
+    // T: the system shows the alert, and its request isn't pending any more.
     rig.clock.jump(to: asr.time)
-    rig.center.deliverPendingNotificationRequests(withIdentifiers: [request])
-    #expect(rig.center.deliveredIdentifiers == [request])
+    #expect(rig.center.banners == [request])
     #expect(!rig.center.pendingIdentifiers.contains(request))
 
     // T - 0.5 is still after the early report, so comparing only with handledAt repeats it.
@@ -300,7 +453,7 @@ struct AlertCoordinatorTests {
     await rig.coordinator.waitForApply()
     #expect(rig.coordinator.plan?.alerts.contains { Self.identifier($0) == request } == false)
     #expect(!rig.center.pendingIdentifiers.contains(request))
-    #expect(rig.center.deliveredIdentifiers == [request])
+    #expect(rig.center.banners == [request])
     #expect(rig.player.plays.count == 1)
 
     // The exclusion must survive the next settings/periodic replan and an ordinary wake.
@@ -335,33 +488,70 @@ struct AlertCoordinatorTests {
     await rig.coordinator.waitForApply()
     #expect(rig.coordinator.plan?.alerts.contains { Self.identifier($0) == request } == true)
     #expect(rig.center.pendingIdentifiers.contains(request))
-    #expect(rig.center.deliveredIdentifiers.isEmpty)
+    #expect(rig.center.banners.isEmpty)
     #expect(rig.player.plays.count == 1)
   }
 
-  @Test("system delivery is visible before a deferred banner checks the center")
-  func systemDeliveryIsVisibleToADeferredBanner() async throws {
+  @Test("the center in memory lists an alert nowhere for half a second, as macOS does")
+  func theMemoryCenterHasMacOSsGap() async throws {
     let asr = try Fixture.event(.asr)
     let rig = Rig(at: asr.time.addingTimeInterval(-60), settings: Self.settings(reminder: nil))
     rig.coordinator.replan()
     await rig.coordinator.waitForApply()
     let request = try Self.asrAlert(rig)
-    let alert = try #require(
-      rig.coordinator.engineSchedule?.alerts.first { Self.identifier($0) == request })
-    let content = AlertContent(strings: MenuBarStrings(language: .english))
-    let shared = rig.clock.shared
-    let deferred = NotificationScheduler(
-      identifierPrefix: "com.omarkhaled.salah.examples.MenuBar.", namespace: "prayers",
-      center: rig.center, now: { shared.value })
+    let steps: [(TimeInterval, pending: Bool, banners: Int, listed: Bool)] = [
+      (-0.001, true, 0, false), (0, false, 1, false), (0.499, false, 1, false),
+      (0.5, false, 1, true),
+    ]
+    for (moment, pending, banners, listed) in steps {
+      rig.clock.jump(to: asr.time.addingTimeInterval(moment))
+      let requests = try await rig.center.pendingNotificationRequests()
+      let records = await rig.center.deliveredNotificationRecords()
+      #expect(requests.contains { $0.identifier == request } == pending, "\(moment) s")
+      #expect(rig.center.banners == Array(repeating: request, count: banners), "\(moment) s")
+      #expect(
+        records == (listed ? [.init(identifier: request, date: asr.time)] : []), "\(moment) s")
+    }
+  }
 
-    rig.clock.jump(to: asr.time)
-    rig.center.deliverPendingNotificationRequests(withIdentifiers: [request])
-    // A banner queued before the system transition checks after it, as it can after an apply.
-    let report = try await deferred.deliver([alert], content: content.make)
+  @Test(
+    "a request that the center in memory gets while an alert comes out costs the alert, as on macOS",
+    arguments: [false, true])
+  func aRequestDuringADelivery(isForLater: Bool) async throws {
+    let asr = try Fixture.event(.asr)
+    let rig = Rig(at: asr.time.addingTimeInterval(-60), settings: Self.settings(reminder: nil))
+    rig.coordinator.replan()
+    await rig.coordinator.waitForApply()
+    let request = try Self.asrAlert(rig)
+    rig.clock.jump(to: asr.time.addingTimeInterval(0.1))
+    let calendar = Calendar(identifier: .gregorian)
+    var later = calendar.dateComponents(
+      [.year, .month, .day, .hour, .minute, .second], from: asr.time.addingTimeInterval(300))
+    later.calendar = calendar
+    try await rig.center.add(
+      UNNotificationRequest(
+        identifier: request, content: UNMutableNotificationContent(),
+        trigger: isForLater
+          ? UNCalendarNotificationTrigger(dateMatching: later, repeats: false) : nil))
+    rig.clock.jump(to: asr.time.addingTimeInterval(299))
+    #expect(rig.center.banners.isEmpty)
+    rig.clock.jump(to: asr.time.addingTimeInterval(301))
+    #expect(rig.center.banners == (isForLater ? [request] : []))
+  }
 
-    #expect(report.posted.isEmpty)
-    #expect(report.skipped == [alert.occurrenceID])
-    #expect(rig.center.deliveredIdentifiers == [request])
+  @Test("the center in memory shows what it was behind with as soon as it catches up")
+  func theMemoryCenterCatchesUpAtOnce() async throws {
+    let asr = try Fixture.event(.asr)
+    let rig = Rig(at: asr.time.addingTimeInterval(-60), settings: Self.settings(reminder: nil))
+    rig.coordinator.replan()
+    await rig.coordinator.waitForApply()
+    rig.center.isBehind = true
+    rig.clock.jump(to: asr.time.addingTimeInterval(60))
+    #expect(rig.center.banners.isEmpty)
+    rig.center.isBehind = false
+    // The clock is set back before anybody asks the center again.
+    rig.clock.jump(to: asr.time.addingTimeInterval(-30))
+    #expect(rig.center.banners == [try Self.asrAlert(rig)])
   }
 
   @Test("the observer listens for NSWorkspace's wake notification by its real name")

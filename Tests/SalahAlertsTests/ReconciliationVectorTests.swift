@@ -17,8 +17,8 @@
 
     @Test func everyFileLoads() {
       #expect(Self.loaded.errors.isEmpty, "\(Self.loaded.errors)")
-      // 60 scheduler vectors in nine files.
-      #expect(Self.loaded.vectors.count == 60)
+      // 122 scheduler vectors in ten files.
+      #expect(Self.loaded.vectors.count == 122)
       let ids = Self.loaded.vectors.map(\.id)
       #expect(Set(ids).count == ids.count, "vector ids must be unique")
       #expect(ids.allSatisfy { $0.hasPrefix("reconciliation.") })
@@ -49,10 +49,13 @@
       let prefix = try config.required("identifierPrefix").requiredString()
       let namespace = try config.required("namespace").requiredString()
       let retention = config["deliveredRetention"]?.number.map { Duration.seconds($0) }
-      let scheduler = NotificationScheduler(
-        identifierPrefix: prefix, namespace: namespace,
-        threadIdentifier: config["threadIdentifier"]?.string, center: center,
-        deliveredRetention: retention, now: { clock.now })
+      func launch() -> NotificationScheduler {
+        NotificationScheduler(
+          identifierPrefix: prefix, namespace: namespace,
+          threadIdentifier: config["threadIdentifier"]?.string, center: center,
+          deliveredRetention: retention, now: { clock.now }, pause: { clock.advance(by: 0.5) })
+      }
+      var scheduler = launch()
 
       var reports: [JSON] = []
       var index = 0
@@ -64,15 +67,23 @@
           group.append(steps[index + group.count])
         }
         let step = group[0]
+        // A late center has begun with nothing since the step before.
+        let late = step["late"]?.number.map { Int($0) }
+        if late != nil { center.sleep() }
         clock.set(try step.required("now").instant())
+        if step["restart"]?.bool == true { scheduler = launch() }
+        center.lose(try (step["lost"]?.array ?? []).map { try $0.requiredString() })
+        if step["cleared"]?.bool == true { center.clearDelivered() }
         let readBackAt = try step["readBackAt"].map { try $0.instant() }
         if group.count == 1 {
-          center.beginStep(readBackAt: readBackAt)
+          center.beginStep(readBackAt: readBackAt, late: late)
           reports.append(try await runStep(step, scheduler: scheduler))
         } else {
           reports += try await runOverlapping(
-            group, scheduler: scheduler, center: center, readBackAt: readBackAt, context)
+            group, scheduler: scheduler, center: center, readBackAt: readBackAt, late: late,
+            context)
         }
+        center.endStep()
         index += group.count
       }
 
@@ -87,6 +98,9 @@
         JSON.object(["id": .string($0.identifier), "date": .string(Instant.text($0.date))])
       }
       try compare(.array(delivered), try expected.required("delivered"), "\(context): delivered")
+      if let shown = expected["shown"] {
+        try compare(.array(center.shown.map(JSON.string)), shown, "\(context): shown")
+      }
     }
 
     // MARK: Steps
@@ -116,7 +130,7 @@
     /// submitted, then released.
     func runOverlapping(
       _ group: [JSON], scheduler: NotificationScheduler, center: ModelCenter, readBackAt: Date?,
-      _ context: String
+      late: Int?, _ context: String
     ) async throws -> [JSON] {
       guard let suspendAt = group[0]["suspendAtCall"]?.number.map({ Int($0) }) else {
         Issue.record("\(context): an overlapping group needs suspendAtCall")
@@ -126,7 +140,7 @@
         Issue.record("\(context): an overlapping group never sets readBackAt")
         return []
       }
-      center.beginStep(readBackAt: readBackAt, suspendAtCall: suspendAt)
+      center.beginStep(readBackAt: readBackAt, suspendAtCall: suspendAt, late: late)
       let submitted = await scheduler.submittedApplies
       let first = Task { try await runStep(group[0], scheduler: scheduler) }
       try await waitUntil(context) { center.isSuspended }
@@ -198,7 +212,8 @@
           date: try record.required("date").instant())
       }
       let center = ModelCenter(
-        clock: clock, authorization: status, pending: pending, delivered: delivered)
+        clock: clock, authorization: status, pending: pending, delivered: delivered,
+        timing: ModelCenter.Timing(lists: json["listsDelivered"]?.bool ?? true))
       func strings(_ key: String) throws -> Set<String> {
         Set(try (json[key]?.array ?? []).map { try $0.requiredString() })
       }

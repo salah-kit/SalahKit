@@ -92,9 +92,11 @@
       #expect(report.confirmed.map(\.notification) == [Self.asr])
     }
 
-    /// A pending request with a repeating or a time-interval trigger never matches.
-    @Test func onlyANonRepeatingCalendarTriggerMatches() async throws {
-      let clock = TestClock(Fixture.date(6, 0))
+    /// A pending request with a repeating or a time-interval trigger never matches. The scheduler
+    /// doesn't take the alert for one the center has either, so it's replaced even when it's due.
+    @Test(arguments: [Fixture.date(6, 0), Fixture.time(.asr) - 1])
+    func onlyANonRepeatingCalendarTriggerMatches(at now: Date) async throws {
+      let clock = TestClock(now)
       var components = Calendar(identifier: .gregorian).dateComponents(
         in: TimeZone(identifier: "UTC") ?? .gmt, from: Fixture.time(.asr))
       components.nanosecond = nil

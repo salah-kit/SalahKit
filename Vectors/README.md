@@ -255,6 +255,7 @@ A change to a calculation vector needs a written reason in RFC 0002 §10, in the
 | `reconciliation/housekeeping.json` | Delivered-notification retention, and none |
 | `reconciliation/pump.json` | Serialized applies; overlapping applies reconciled to the latest; a superseded batch's failures, none before step 6 and step 6's without a call; a rejected plan supersedes nothing; no check after the read-back |
 | `reconciliation/deliver.json` | Posting due alerts by fire date, then identity, skipping pending and delivered occurrences (with the 1.5-second leeway, and after a late delivery), a failed pending read, the delivered read without a retention, a future alert, an empty list |
+| `reconciliation/center.json` | The center's alerts: one banner for an alert on time, one that's never listed or that the person cleared, after a start before or right after its time, with a late center or a stuck one, and in either order of `apply` and `deliver`; a due request that's neither removed nor added again; an alert the scheduler withdrew, the center rejected, lost or didn't keep, or nothing confirmed; an alert that's new, moved before, while or after it comes out, or moved away and back; looks that can't read; a clock set back |
 
 **Input:**
 
@@ -265,13 +266,15 @@ A change to a calculation vector needs a written reason in RFC 0002 §10, in the
     "authorization": "authorized",
     "pending": [{"id": "salah.prayers/2026-06-02/asr/atTime", "fireDate": "<instant>", "title": "asr", "body": "v1 atTime", "thread": "prayers"}],
     "delivered": [{"id": "salah.prayers/2026-06-01/asr/atTime", "date": "<instant>"}],
-    "failAdds": ["<request identifier>"], "ignoreAdds": [], "dropAdds": [], "failReads": [2]
+    "failAdds": ["<request identifier>"], "ignoreAdds": [], "dropAdds": [], "failReads": [2],
+    "listsDelivered": true
   },
   "steps": [
     {"apply": {"namespace": "prayers", "coveredUntil": "<instant>",
                "alerts": [{"id": "2026-06-02/asr/atTime", "fireDate": "<instant>"}]},
      "now": "<instant>", "readBackAt": "<instant>", "wording": "v1"},
-    {"deliver": [{"id": "2026-06-02/isha/before", "fireDate": "<instant>"}], "now": "<instant>"}
+    {"deliver": [{"id": "2026-06-02/isha/before", "fireDate": "<instant>"}], "now": "<instant>",
+     "late": 1, "restart": true, "lost": ["<request identifier>"], "cleared": true}
   ]
 }
 ```
@@ -279,11 +282,19 @@ A change to a calculation vector needs a written reason in RFC 0002 §10, in the
 - **`scheduler`**: `NotificationScheduler(identifierPrefix:namespace:threadIdentifier:center:deliveredRetention:now:)`; `threadIdentifier` and `deliveredRetention` (seconds; a negative one counts as zero) may be `null`.
 - **`center`**, the model every harness implements:
   - `authorization` is `"authorized"` (the default), `"provisional"`, `"ephemeral"`, `"denied"` or `"notDetermined"`; `pending` holds requests with a non-repeating calendar trigger at `fireDate` (UTC) and the content `title`, `body` and `thread`; `delivered` holds delivered notifications. Each list key is optional.
-  - On each pending read, the center first delivers every pending request whose fire date is at or before the current instant, in order of fire date, then identifier: it leaves `pending` and joins `delivered`, dated at its fire date. A read listed in `failReads` delivers first, then throws.
+  - The center begins to deliver a pending request at its fire date, by the clock alone: from that instant on it isn't in `pending`. Requests with one fire date begin in order of identifier. As on macOS, a delivery takes a moment, in which the alert is on neither list. Half a second after it began, the center shows the alert and adds it to `delivered`, dated at its fire date. So before the center answers any call, it has done everything that was due by then. That goes for a read listed in `failReads` too: it does that first, then throws.
+  - With `listsDelivered: false` (default `true`), the center shows alerts and never lists one as delivered. An app has to expect that when Notification Center is off for it.
   - A delivered notification replaces a delivered one with the same identifier: the older record leaves `delivered`, and the new one is appended.
-  - `add` replaces a pending request with the same identifier, as Apple documents. An immediate request (no trigger) is delivered at once, dated at the current instant. For an identifier in `failAdds`, `add` throws and changes nothing; in `ignoreAdds`, it succeeds and changes nothing (stale content on read-back); in `dropAdds`, it succeeds, and the request, with any older one of that identifier, is gone (a system that keeps fewer requests).
+  - `add` replaces a pending request with the same identifier, as Apple documents. The center begins at once with an immediate request (no trigger), or one whose fire date has passed, and dates it at the current instant. For an identifier in `failAdds`, `add` throws and changes nothing; in `ignoreAdds`, it succeeds and changes nothing (stale content on read-back); in `dropAdds`, it succeeds, and the request, with any older one of that identifier, is gone (a system that keeps fewer requests).
+  - An `add` that succeeds and changes something also ends a delivery that the center has begun under the identifier, as macOS does (RFC 0003 §8): that alert isn't shown. The new request is lost as well when it's immediate or its fire date has passed, and is pending as usual when its fire date is ahead. Removing a pending request leaves a delivery alone.
   - `failReads` lists pending reads that throw, counted from 1 across the vector's steps.
-- **`steps`** run in order. `now` sets the instant (the scheduler's clock and the center's) when the step starts; for an `apply`, the read-back moves it to `readBackAt` (default `now`) before the center answers. `wording` (default `"v1"`) sets the content each step's `content` closure builds: title = the prayer's raw value, body = `"<wording> <kind>"`, no thread, sound or other fields. A plan's alert takes the plan's namespace, and a `deliver` step's alert the scheduler's, unless it names its own `namespace`; its event is irrelevant to the scheduler.
+- **`steps`** run in order. `now` sets the instant (the scheduler's clock and the center's) when the step starts; for an `apply`, the read-back moves it to `readBackAt` (default `now`) before the center answers. For a `deliver` with `readBackAt`, the first time it looks again does that, as when the Mac has slept during the pause. `wording` (default `"v1"`) sets the content each step's `content` closure builds: title = the prayer's raw value, body = `"<wording> <kind>"`, no thread, sound or other fields. A plan's alert takes the plan's namespace, and a `deliver` step's alert the scheduler's, unless it names its own `namespace`; its event is irrelevant to the scheduler.
+- **Around a step** (each key is optional; an overlapping group counts as one step, and its first step has the keys):
+  - `late: n`: the center has begun nothing since the step before, as after a sleep or a clock change. What came due meanwhile is still pending. Right after the step's `n`-th pending read, or at the end of a step with fewer, the center begins with all of it, by fire date and identifier, dated at that instant.
+  - `restart: true`: the app was started again before the step. A new scheduler with the same configuration works on the same center.
+  - `lost: [...]`: these requests are no longer pending when the step starts, and not through the scheduler, as when another writer removes them.
+  - `cleared: true`: the person cleared Notification Center before the step, so `delivered` is empty.
+- **Looking again.** Each time `deliver` looks again for an alert that may be on its way, the clock has moved on by 0.5 seconds.
 - **Overlapping applies.** A step with `suspendAtCall: n` suspends inside its n-th center call. Every following step marked `"duringPrevious": true` is submitted while it is suspended, in order, sharing its `now`; then the call finishes. RFC 0003 §4.5's pump then stops the first batch before its next call, if it makes another, and supersedes every waiting plan but the last. A plan that validation rejects reports its error and supersedes nothing. An overlapping group never sets `readBackAt`.
 
 **Expected:**
@@ -300,6 +311,7 @@ A change to a calculation vector needs a written reason in RFC 0002 §10, in the
   ],
   "pending": [PendingRef, ...],
   "delivered": [{"id": "...", "date": "<instant>"}, ...],
+  "shown": ["<request identifier>", ...],
   "calls": ["authorizationStatus", "pendingRequests", "deliveredNotifications",
             {"removePending": ["..."]}, {"removeDelivered": ["..."]},
             {"add": "<request identifier>", "fireDate": "<instant>"}, {"addImmediate": "<request identifier>"}]
@@ -309,6 +321,8 @@ A change to a calculation vector needs a written reason in RFC 0002 §10, in the
 - Instants carry at most millisecond digits, and none is exactly a millisecond past a second: the scheduler's rounding there depends on the double's magnitude and is pinned by its Swift tests.
 - One report per step. Failures are keyed by the identity without its namespace and hold the case name: `notAuthorized`, `addFailed` (its message isn't compared) or `unconfirmed`.
 - `confirmed`, `posted` and `skipped` are ordered lists; `failures` is a map; `pending` is ordered by identifier and compared field by field; `delivered` and `calls` are ordered lists. An `add`'s `fireDate` is its trigger's instant.
+- `delivered` is the list once every delivery that the center has begun by the end of the last step has ended.
+- `shown`, in `center.json` only, has one identifier for each banner, also of those deliveries, in the order in which the center showed them: an alert shown twice is there twice.
 
 ## Alert and reconciliation expectations
 

@@ -71,21 +71,22 @@
 
   /// What a ``NotificationScheduler/apply(_:content:)`` call confirmed.
   ///
-  /// It never claims more than the read-back showed. Neither field proves that a notification
-  /// was presented or heard.
+  /// It claims nothing that the read-back didn't show, except that it counts on the center for
+  /// an alert left to it. Neither field proves that a notification was presented or heard.
   nonisolated public struct NotificationApplyReport: Hashable, Sendable {
     /// When the scheduler read the pending requests back, or stopped.
     public var verifiedAt: Date
     /// The plan's alerts after ``verifiedAt`` whose matching requests the read-back found, in
     /// plan order.
     public var confirmed: [AlertOccurrenceID]
-    /// Why other alerts aren't confirmed.
+    /// Why other alerts aren't confirmed. An alert that was left to the center, because it's
+    /// about to show it, is in neither list.
     public var failures: [NotificationIdentity: NotificationApplyFailure]
     /// Whether a later plan replaced this one before its batch finished; then nothing is
     /// confirmed.
     public var superseded: Bool
     /// Every alert of the plan from ``verifiedAt`` until this instant has a matching pending
-    /// request; `nil` when the read-back couldn't establish it.
+    /// request or was left to the center; `nil` when the read-back couldn't establish it.
     ///
     /// Recomputed from the read-back: a denied authorization, a failed add, an old or missing
     /// request shortens it, and it never exceeds the plan's ``NotificationPlan/coveredUntil``.
@@ -109,8 +110,9 @@
   nonisolated public struct NotificationDeliveryReport: Hashable, Sendable {
     /// Alerts posted at once, by fire date and identity.
     public var posted: [AlertOccurrenceID]
-    /// Alerts left alone because a pending request will deliver them, or this occurrence was
-    /// already delivered.
+    /// Alerts left to the center, which has their request pending, is showing them or has shown
+    /// them, alerts that an earlier call is still looking for, and alerts for which it was too
+    /// late once the call had looked for them.
     public var skipped: [AlertOccurrenceID]
     /// Alerts that couldn't be posted.
     public var failures: [NotificationIdentity: NotificationApplyFailure]
@@ -150,7 +152,14 @@
   /// it is until the next `apply`. Designate one scheduling process and one scheduler per
   /// namespace; extensions ask that owner to replan.
   ///
-  /// RFC 0003 §4.5 defines the batch and the report.
+  /// The scheduler remembers which alerts the center has accepted, because the center's lists
+  /// don't always say. While macOS delivers an alert, which can take seconds, it's neither
+  /// pending nor delivered yet, and the person can clear it right after that. An app that posts
+  /// an alert at that very moment loses both, its own and the system's. So the scheduler looks
+  /// for an alert that the center may be delivering before it posts it. Keep one scheduler for as
+  /// long as the app runs: a new one learns the center's alerts from its first call.
+  ///
+  /// RFC 0003 §4.5 defines the batch, the center's alerts and the reports.
   public actor NotificationScheduler {
     /// The prefix of every request identifier the scheduler writes.
     public nonisolated let identifierPrefix: String
@@ -160,10 +169,32 @@
     private let center: any AlertNotificationCenter
     private let deliveredRetention: Duration?
     private let now: @Sendable () -> Date
+    private let pause: @Sendable () async -> Void
 
     private var generation = 0
     private var busy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// The alerts the center accepted and the scheduler hasn't withdrawn.
+    private var held: Set<CenterAlert> = []
+    /// What batches have added since the last pending read: the next one has to confirm it.
+    private var toConfirm: Set<CenterAlert> = []
+    /// The earliest clock after a pending read that didn't throw.
+    private var earliestRead: Date?
+    /// Whether the first such read listed requests of an earlier run of the app; `nil` until a
+    /// read or an add of this scheduler tells.
+    private var followsAnEarlierRun: Bool?
+    /// The identifiers of the alerts that a `deliver` is still looking for.
+    private var awaited: Set<String> = []
+
+    /// How often `deliver` looks for an alert that may be on its way, and the pause before each
+    /// look: 30 seconds in all. After half of them it withdraws the requests that the center
+    /// hasn't begun with. What the center began just before then has the other half to come out.
+    private static let looks = 60
+    private static let looksBeforeWithdrawing = 30
+    private static let pauseBeforeALook: Duration = .milliseconds(500)
+    /// How long after its last look `deliver` gives up the alerts it looks for. When the Mac sleeps
+    /// during a pause, or the system suspends the app, the next look comes only after that.
+    private static let tooLate: TimeInterval = 5 * 60
 
     /// Creates a scheduler.
     ///
@@ -193,6 +224,24 @@
       self.center = center
       self.deliveredRetention = deliveredRetention
       self.now = now
+      // In a task of its own: cancelling the one that called `deliver` mustn't cut the pause short.
+      pause = { _ = await Task { try? await Task.sleep(for: Self.pauseBeforeALook) }.value }
+    }
+
+    /// Creates a scheduler for tests, which decide what the pause before a look is.
+    package init(
+      identifierPrefix: String, namespace: String, threadIdentifier: String? = nil,
+      center: any AlertNotificationCenter,
+      deliveredRetention: Duration? = .seconds(2 * 86_400),
+      now: @escaping @Sendable () -> Date, pause: @escaping @Sendable () async -> Void
+    ) {
+      self.identifierPrefix = identifierPrefix
+      self.namespace = namespace
+      self.threadIdentifier = threadIdentifier
+      self.center = center
+      self.deliveredRetention = deliveredRetention
+      self.now = now
+      self.pause = pause
     }
 
     /// How many plans `apply` has accepted, for tests that interleave calls.
@@ -209,6 +258,12 @@
     /// retention; adds every alert after the batch's start whose request doesn't already
     /// match; and reads the pending requests back. A request matches when it has the same
     /// identifier, a calendar trigger for the same instant, and the same content.
+    ///
+    /// From 2.5 seconds before its time, an alert that the center has is left to it, because the
+    /// center may be delivering it by then. A plan without the alert doesn't remove its request,
+    /// and a plan that changes its content doesn't add it again: then the alert is neither
+    /// confirmed nor a failure. A plan that moves the alert still replaces its request, and the
+    /// system then shows the alert at its new time only.
     ///
     /// - Parameters:
     ///   - plan: The plan, of this scheduler's namespace.
@@ -230,15 +285,33 @@
       return await run(plan, generation: mine, content: content)
     }
 
-    /// Posts alerts at once, unless the system will deliver them or already has.
+    /// Posts alerts at once, unless the system shows them by itself or already has.
     ///
     /// For apps that also run ``InProcessAlertEngine``: an alert the plan left out still gets a
-    /// notification when it comes due. An alert whose request is still pending is skipped, as
-    /// is one with a delivered notification dated no earlier than 1.5 seconds before its fire
-    /// date. Each posted request has the alert's identifier and the scheduler's thread, as an
-    /// `apply`'s does, and no trigger. It doesn't check that an alert is due: pass the alerts
-    /// the engine reports. It waits for the calls that arrived before it, never supersedes an
-    /// `apply`, and is never superseded.
+    /// notification when it comes due. An alert is skipped when its request is still pending,
+    /// when the center accepted it and the scheduler hasn't withdrawn it, whether or not the
+    /// center lists it, and when a delivered notification has its identifier and a date no
+    /// earlier than 1.5 seconds before its fire date. A pending request for a later time, such as
+    /// one from before the alert moved, doesn't count unless it comes due within 2.5 seconds, and
+    /// posting the alert replaces it. Each posted request has the alert's identifier and the
+    /// scheduler's thread, as an `apply`'s does, and no trigger.
+    ///
+    /// It doesn't check that an alert is due: pass the alerts the engine reports. It can run
+    /// before or after an `apply` of a new plan, as long as both come from the same schedule. It
+    /// waits for the calls that arrived before it, never supersedes an `apply`, and is never
+    /// superseded.
+    ///
+    /// Sometimes an alert may be on its way and no list can say so: when its request is still
+    /// pending after its time, because the system is behind after a sleep or a clock change, when
+    /// the app was started again after the alert's time, or when the alert has moved and the
+    /// system doesn't list the notification for its other time. Then `deliver` posts the other
+    /// alerts first and looks for this one for about 30 seconds, while other calls run. It skips
+    /// the alert as soon as the system has it, and posts it otherwise. After half that time it
+    /// withdraws a request that the system still hasn't begun with, so that the two can't meet.
+    ///
+    /// Cancelling the task doesn't end the wait, or the alert could get lost. But when the Mac
+    /// sleeps for five minutes or more meanwhile, or the system suspends the app that long,
+    /// `deliver` skips the alert.
     ///
     /// - Throws: ``NotificationSchedulerError`` for an alert of another namespace or a repeated
     ///   identity, before any call to the center.
@@ -256,29 +329,98 @@
         for alert in ordered { failures[alert.id] = .notAuthorized }
         return NotificationDeliveryReport(posted: [], skipped: [], failures: failures)
       }
-      let pending = Set(((try? await center.pendingNotificationRequests()) ?? []).map(\.identifier))
+      var posted: Set<NotificationIdentity> = []
+      var read = await readPending()
       let delivered = await center.deliveredNotificationRecords()
-      var posted: [AlertOccurrenceID] = []
-      var skipped: [AlertOccurrenceID] = []
+      // The alerts that may be on their way, and the requests the center is late with.
+      var waiting: [DueAlert] = []
+      var overdue: [CenterAlert] = []
       for alert in ordered {
-        let identifier = alert.id.requestIdentifier(prefix: identifierPrefix)
-        let earliest = alert.fireDate.addingTimeInterval(-CatchUpPolicy.earlyLeeway)
-        if pending.contains(identifier)
-          || delivered.contains(where: { $0.identifier == identifier && $0.date >= earliest })
-        {
-          skipped.append(alert.occurrenceID)
+        let due = DueAlert(alert, prefix: identifierPrefix)
+        // The call that is still looking for it decides.
+        if awaited.contains(due.identifier) { continue }
+        let request = read.requests?[due.identifier]
+        if let pending = request.flatMap(CenterAlert.init) {
+          // The center can begin with an overdue request at any moment, whichever time it has.
+          if pending.time <= read.date {
+            waiting.append(due)
+            overdue.append(pending)
+            continue
+          }
+          if pending == due.requested || pending.isDue(at: read.date) { continue }
+        }
+        if hasShown(due, at: read.date, delivered: delivered) { continue }
+        // While a request is pending under the identifier, the center delivers nothing under it.
+        if request == nil, mayBeDelivering(due, at: read.date, delivered: delivered) {
+          waiting.append(due)
           continue
         }
-        do {
-          try await center.add(
-            UNNotificationRequest(
-              identifier: identifier, content: makeContent(alert, content), trigger: nil))
-          posted.append(alert.occurrenceID)
-        } catch {
-          failures[alert.id] = .addFailed(error.localizedDescription)
+        // This replaces a pending request for a later time, which isn't this alert's.
+        failures[alert.id] = await post(due, at: read.date, content: content)
+        if failures[alert.id] == nil { posted.insert(alert.id) }
+      }
+
+      // Other calls leave these alerts to this one until it's done with them.
+      awaited.formUnion(waiting.map(\.identifier))
+      for look in 1...Self.looks where !waiting.isEmpty {
+        let last = read.date
+        await pauseForOtherCalls()
+        read = await readPending()
+        if read.date.timeIntervalSince(last) >= Self.tooLate {
+          awaited.subtract(waiting.map(\.identifier))
+          waiting = []
+          break
+        }
+        guard let requests = read.requests else { continue }
+        let delivered = await center.deliveredNotificationRecords()
+        overdue = []
+        let found = waiting.filter { due in
+          let request = requests[due.identifier]
+          guard let pending = request.flatMap(CenterAlert.init) else {
+            return request == nil && hasShown(due, at: read.date, delivered: delivered)
+          }
+          // A time ahead: the clock was set back, or a new plan moved the alert.
+          guard pending.time <= read.date else { return true }
+          overdue.append(pending)
+          return false
+        }.map(\.identifier)
+        awaited.subtract(found)
+        waiting.removeAll { found.contains($0.identifier) }
+        if look >= Self.looksBeforeWithdrawing, look < Self.looks, !overdue.isEmpty {
+          await center.removePendingNotificationRequests(
+            withIdentifiers: overdue.map(\.identifier).sorted())
+          held.subtract(overdue)
+          overdue = []
         }
       }
-      return NotificationDeliveryReport(posted: posted, skipped: skipped, failures: failures)
+      awaited.subtract(waiting.map(\.identifier))
+      // The pump hasn't been released since the last look. What is pending stays the center's.
+      let stuck = Set(overdue.map(\.identifier))
+      for due in waiting where !stuck.contains(due.identifier) {
+        failures[due.alert.id] = await post(due, at: read.date, content: content)
+        if failures[due.alert.id] == nil { posted.insert(due.alert.id) }
+      }
+      return NotificationDeliveryReport(
+        posted: ordered.filter { posted.contains($0.id) }.map(\.occurrenceID),
+        skipped: ordered.filter { !posted.contains($0.id) && failures[$0.id] == nil }
+          .map(\.occurrenceID),
+        failures: failures)
+    }
+
+    /// Posts one alert at once, and returns why it couldn't.
+    private func post(
+      _ due: DueAlert, at date: Date,
+      content: @Sendable (PlannedAlert) -> UNMutableNotificationContent
+    ) async -> NotificationApplyFailure? {
+      do {
+        try await center.add(
+          UNNotificationRequest(
+            identifier: due.identifier, content: makeContent(due.alert, content), trigger: nil))
+      } catch {
+        return .addFailed(error.localizedDescription)
+      }
+      hold(due.requested, at: date)
+      return nil
     }
 
     // MARK: The batch
@@ -307,22 +449,24 @@
       let allowed = Self.allowsAlerts(await center.authorizationStatus())
       guard isLatest else { return superseded() }
       // A read that fails leaves nothing known to be owned or matching.
-      let pending = (try? await center.pendingNotificationRequests()) ?? []
-      var owned: [String: UNNotificationRequest] = [:]
-      for request in pending where owns(request.identifier) && owned[request.identifier] == nil {
-        owned[request.identifier] = request
-      }
+      let owned = (await readPending().requests ?? [:]).filter { owns($0.key) }
       var delivered: [DeliveredNotificationRecord] = []
       if deliveredRetention != nil {
         guard isLatest else { return superseded() }
         delivered = await center.deliveredNotificationRecords()
       }
 
+      // A due request stays: the center shows it at any moment, so a removal can come too late.
       let wanted = Set(identifiers)
-      let obsolete = owned.keys.filter { !allowed || !wanted.contains($0) }.sorted()
+      let removal = now()
+      let obsolete = owned.filter { identifier, request in
+        !allowed
+          || (!wanted.contains(identifier) && CenterAlert(request)?.isDue(at: removal) != true)
+      }
       if !obsolete.isEmpty {
         guard isLatest else { return superseded() }
-        await center.removePendingNotificationRequests(withIdentifiers: obsolete)
+        await center.removePendingNotificationRequests(withIdentifiers: obsolete.keys.sorted())
+        held.subtract(obsolete.values.compactMap(CenterAlert.init))
       }
       if let retention = deliveredRetention {
         // A negative retention counts as zero.
@@ -335,12 +479,26 @@
         }
       }
 
+      var left: Set<NotificationIdentity> = []
       if allowed {
         for (alert, request) in zip(desired, requests) {
           if let existing = owned[request.identifier], Self.matches(existing, request) { continue }
+          // A second request would show an alert again that the center is delivering, or cost
+          // both.
+          let planned = CenterAlert(request)
+          let addition = now()
+          if has(planned, dueAt: addition)
+            || (owned[request.identifier] == nil && mayComeFromAnEarlierRun(planned)
+              && planned.map { $0.time <= addition } == true)
+          {
+            left.insert(alert.id)
+            continue
+          }
           guard isLatest else { return superseded() }
           do {
             try await center.add(request)
+            hold(planned, at: addition)
+            if let planned { toConfirm.insert(planned) }
           } catch {
             failures[alert.id] = .addFailed(error.localizedDescription)
           }
@@ -350,12 +508,8 @@
       }
 
       guard isLatest else { return superseded() }
-      let readBack = try? await center.pendingNotificationRequests()
-      let verifiedAt = now()
-      var found: [String: UNNotificationRequest] = [:]
-      for request in readBack ?? [] where found[request.identifier] == nil {
-        found[request.identifier] = request
-      }
+      let (readBack, verifiedAt) = await readPending()
+      let found = readBack ?? [:]
       var confirmed: [AlertOccurrenceID] = []
       var firstUnconfirmed: Date?
       for (alert, request) in zip(desired, requests) where alert.fireDate > verifiedAt {
@@ -364,6 +518,8 @@
           failures[alert.id] = nil
           continue
         }
+        // Nothing failed: the center has it and shows it in a moment.
+        if left.contains(alert.id) { continue }
         if failures[alert.id] == nil { failures[alert.id] = .unconfirmed }
         // The earliest, since a hand-made plan need not be sorted.
         firstUnconfirmed = min(firstUnconfirmed ?? alert.fireDate, alert.fireDate)
@@ -372,6 +528,82 @@
       return NotificationApplyReport(
         verifiedAt: verifiedAt, confirmed: confirmed, failures: failures, superseded: false,
         confirmedCoveredUntil: readBack == nil ? nil : max(verifiedAt, covered))
+    }
+
+    // MARK: The center's alerts
+
+    /// Reads the pending requests: the first under each identifier, or `nil` when the read
+    /// fails, and the clock after it. The center has what it lists, and may be showing the due
+    /// alerts it doesn't list any more. But it has an alert that a batch has just added only if
+    /// this read lists it, or if its time has come.
+    private func readPending() async -> (requests: [String: UNNotificationRequest]?, date: Date) {
+      let listed = try? await center.pendingNotificationRequests()
+      let date = now()
+      held.subtract(toConfirm.filter { $0.time > date })
+      toConfirm = []
+      guard let listed else { return (nil, date) }
+      let requests = Dictionary(listed.map { ($0.identifier, $0) }) { first, _ in first }
+      earliestRead = min(earliestRead ?? date, date)
+      if followsAnEarlierRun == nil {
+        followsAnEarlierRun = requests.keys.contains { owns($0) }
+      }
+      held = held.filter { $0.isDue(at: date) }
+      held.formUnion(requests.values.filter { owns($0.identifier) }.compactMap(CenterAlert.init))
+      return (requests, date)
+    }
+
+    /// Whether the center has the alert and it's due: the center is showing it, will in a moment,
+    /// or has shown it.
+    private func has(_ alert: CenterAlert?, dueAt date: Date) -> Bool {
+      guard let alert else { return false }
+      return held.contains(alert) && alert.isDue(at: date)
+    }
+
+    /// Whether the center is showing the alert or has shown it, as far as the scheduler knows: it
+    /// has the alert and it's due, or a delivered notification is this occurrence.
+    private func hasShown(
+      _ due: DueAlert, at date: Date, delivered: [DeliveredNotificationRecord]
+    ) -> Bool {
+      has(due.requested, dueAt: date)
+        || Self.lists(
+          delivered, due.identifier,
+          from: due.alert.fireDate.addingTimeInterval(-CatchUpPolicy.earlyLeeway))
+    }
+
+    /// Whether the center may be delivering an alert under the identifier that no list has: this
+    /// one for another time, or one that an earlier run of the app scheduled.
+    private func mayBeDelivering(
+      _ due: DueAlert, at date: Date, delivered: [DeliveredNotificationRecord]
+    ) -> Bool {
+      mayComeFromAnEarlierRun(due.requested)
+        || held.contains {
+          $0.identifier == due.identifier && $0.isDue(at: date)
+            && !Self.lists(
+              delivered, $0.identifier, from: $0.time.addingTimeInterval(-CenterAlert.lead))
+        }
+    }
+
+    /// Whether an earlier run of the app may have given the alert to the center, or posted it: it
+    /// had scheduled alerts, and this scheduler hasn't read the pending requests before the alert
+    /// was due.
+    private func mayComeFromAnEarlierRun(_ alert: CenterAlert?) -> Bool {
+      guard let alert, let earliestRead, followsAnEarlierRun == true else { return false }
+      return earliestRead.timeIntervalSince(alert.time) >= -CenterAlert.lead
+    }
+
+    private static func lists(
+      _ delivered: [DeliveredNotificationRecord], _ identifier: String, from date: Date
+    ) -> Bool {
+      delivered.contains { $0.identifier == identifier && $0.date >= date }
+    }
+
+    /// The center accepted the alert's request. It replaced the one pending under the identifier,
+    /// unless that one's time had come.
+    private func hold(_ alert: CenterAlert?, at date: Date) {
+      if followsAnEarlierRun == nil { followsAnEarlierRun = false }
+      guard let alert else { return }
+      held = held.filter { $0.identifier != alert.identifier || $0.time <= date }
+      held.insert(alert)
     }
 
     // MARK: Requests
@@ -496,6 +728,61 @@
       } else {
         waiting.removeFirst().resume()
       }
+    }
+
+    /// Pauses before a look, while other calls take their turn, and then waits for the pump again.
+    private func pauseForOtherCalls() async {
+      release()
+      await pause()
+      await acquire()
+    }
+  }
+
+  /// An alert the center has (RFC 0003 §4.5): its request's identifier, and its time, which is
+  /// the instant its request's trigger names.
+  nonisolated private struct CenterAlert: Hashable {
+    var identifier: String
+    var time: Date
+
+    /// The alert of a pending request, or `nil` when its trigger names no instant.
+    init?(_ request: UNNotificationRequest) {
+      guard let trigger = request.trigger as? UNCalendarNotificationTrigger, !trigger.repeats,
+        let time = NotificationScheduler.instant(of: trigger)
+      else { return nil }
+      identifier = request.identifier
+      self.time = time
+    }
+
+    /// An alert at the time its request has, or would have.
+    init?(identifier: String, fireDate: Date) {
+      let trigger = NotificationScheduler.trigger(at: fireDate)
+      guard let time = NotificationScheduler.instant(of: trigger) else { return nil }
+      self.identifier = identifier
+      self.time = time
+    }
+
+    /// How long before its time an alert is due: the engine reports one up to 1.5 seconds before
+    /// its fire date, and a trigger rounds up by at most one.
+    static let lead = CatchUpPolicy.earlyLeeway + 1
+
+    /// From 2.5 seconds before the alert's time until a day after it.
+    func isDue(at date: Date) -> Bool {
+      let late = date.timeIntervalSince(time)
+      return late >= -Self.lead && late < 86_400
+    }
+  }
+
+  /// An alert passed to `deliver`, with its request's identifier and the alert the center has if
+  /// an `apply` gave it that request.
+  nonisolated private struct DueAlert {
+    let alert: PlannedAlert
+    let identifier: String
+    let requested: CenterAlert?
+
+    init(_ alert: PlannedAlert, prefix: String) {
+      self.alert = alert
+      identifier = alert.id.requestIdentifier(prefix: prefix)
+      requested = CenterAlert(identifier: identifier, fireDate: alert.fireDate)
     }
   }
 

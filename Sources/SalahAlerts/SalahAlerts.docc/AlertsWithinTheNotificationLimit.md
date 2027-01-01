@@ -162,22 +162,31 @@ engine.update(
 engine.resync()
 ```
 
-``NotificationScheduler/deliver(_:content:)`` posts a due alert at once unless the system will
-deliver it or already has, so the notification plan and the engine don't alert twice for an
-occurrence the system still holds. (A notification the user has already cleared is gone from
-the system's list, so `deliver` can't tell it was shown.)
+``NotificationScheduler/deliver(_:content:)`` posts a due alert at once, unless the system has it:
+then the system shows it by itself, and the plan and the engine don't alert twice. The scheduler
+can't read that from the system's lists. While macOS delivers an alert, it lists it as neither
+pending nor delivered, usually for less than a second and on a busy Mac for more than ten, and it
+doesn't list an alert that the person has cleared. An app that posts the alert at that very moment
+loses both: macOS drops its own notification and the app's. So the scheduler remembers which
+alerts the system accepted. Keep one scheduler for as long as your app runs, and let it apply a
+plan when the app starts: a new scheduler learns what the system has from its first call.
+
+Sometimes nothing tells whether an alert is on its way: when the app was started again after the
+alert's time, or when the system is behind after a sleep or a clock change, with the request still
+pending past its time. Then `deliver` posts the other alerts at once and looks for this one for
+about 30 seconds before it posts it. After 15 seconds it withdraws a request that the system
+hasn't begun with, so that the two can't meet. Other calls run meanwhile, but this one takes that
+long to return, so give it a task of its own, as above. Cancelling that task doesn't end the wait.
+If the Mac sleeps for five minutes or more meanwhile, `deliver` skips the alert, because it's too
+late for it.
+
 ``InProcessAlertEngine/preferredAlert(among:)`` picks one sound when several alerts fall due
 together. Include the catch-up interval in the engine's range, as above.
 
-If you also apply a new plan when you resync, deliver the engine's alerts after that `apply`
-finishes. After a sleep, the system can still hold a caught-up alert's request as pending, so
-`deliver` skips it; an `apply` planned from the new moment then removes that request, whose time
-has passed, and the alert gets no notification. After the `apply`, `deliver` posts it, or skips
-it when the system delivered it meanwhile. ``SystemAlertClock`` counts time asleep, so at the
-end of a sleep the engine's own wake-up can report a caught-up alert before your app hears of
-the wake. When `onDue` reports an alert more than a second after its fire date outside your own
-`resync` or `update`, apply a plan from that moment first, then deliver. `Examples/MenuBar` does
-both.
+After a wake or a clock change, resync the engine and apply a new plan, in either order. An alert
+that is about to come due, or has, stays with the system: from 2.5 seconds before its time an
+`apply` doesn't withdraw its request, even if the new plan starts after it or no longer has it.
+`Examples/MenuBar` does all of this.
 
 On every replan, obtain the engine's retained notification exclusions and pass them to the
 planner:
@@ -218,8 +227,8 @@ for a grace longer than a day). Marking and querying ignore expired records even
 next update or resync; checks prune them and their marks together. Querying at the exact
 retention boundary returns no exclusion. A relaunch starts with no handled or excluded
 occurrences. The record establishes engine reporting, not system presentation; a clock-change
-mark can exclude an early-reported occurrence whose system request hasn't delivered yet.
-Keep delivering due alerts after the latest `apply`, as above.
+mark can exclude an early-reported occurrence whose system request hasn't delivered yet. An
+`apply` leaves that request alone once it's due, as above.
 
 ### What the package doesn't promise
 
@@ -227,6 +236,11 @@ Keep delivering due alerts after the latest `apply`, as above.
   the center. The next `apply` reconciles again; the report says what's there now.
 - **Several writers.** Designate one process and one scheduler per namespace. A widget or
   extension asks that owner to replan.
+- **One notification in every case.** Nobody shows an alert when your app quits within the 15
+  seconds after `deliver` has withdrawn a request that the system didn't get to, or when the system
+  never shows an alert it has taken. The same goes for a delivery that takes the system longer than
+  `deliver` looks for it. And when your app was started again and the person has cleared an alert
+  before `deliver` finds it, the alert comes a second time.
 - **Delivery.** The system decides what is shown and heard: Focus, notification settings and
   sound limits apply.
 
