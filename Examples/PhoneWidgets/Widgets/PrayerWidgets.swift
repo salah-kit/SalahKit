@@ -7,6 +7,7 @@ import WidgetKit
 struct PrayerWidgets: WidgetBundle {
   var body: some Widget {
     PrayerWidget()
+    TodayWidget()
   }
 }
 
@@ -24,6 +25,20 @@ struct PrayerWidget: Widget {
       .systemSmall, .systemMedium, .systemLarge,
       .accessoryCircular, .accessoryRectangular, .accessoryInline,
     ])
+  }
+}
+
+/// Today's times in SalahUI's default look, on the Home Screen.
+struct TodayWidget: Widget {
+  var body: some WidgetConfiguration {
+    StaticConfiguration(kind: PhoneWidgetsID.todayKind, provider: Provider()) { entry in
+      TodayWidgetView(entry: entry)
+    }
+    .configurationDisplayName(Text(verbatim: WidgetStrings(language: .device)("Today's times")))
+    .description(
+      Text(verbatim: WidgetStrings(language: .device)("The day's times and the next countdown."))
+    )
+    .supportedFamilies([.systemLarge])
   }
 }
 

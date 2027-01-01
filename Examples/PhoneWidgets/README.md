@@ -7,9 +7,10 @@ PhoneWidgets is SalahKit's widget example. It builds on [CalculatedPhone](../Cal
 ## What it shows
 
 - **One file of settings, two processes.** `WidgetSettings` (the place, `CalculationSettings`, the method and the language) is `Codable`, `Equatable` and `Sendable`, stored with `SharedValue` under the versioned key `settings.v1` in the App Group (`APP_GROUP_IDENTIFIER` in `Config/Shared.xcconfig`, `group.com.omarkhaled.salah.examples.PhoneWidgets` by default). The app is its only writer.
-- **Reload gating.** Every change goes through `SharedValue.save(_:reloading:)` with the widget's kind, which asks WidgetKit for a reload only when the stored value changed. The app shows the answer for each save: "Save 3: changed, widget reload requested." or "Save 4: unchanged, no reload requested.", and has a button that saves the same settings again.
+- **Reload gating.** Every change goes through `SharedValue.save(_:reloading:)` with the widgets' kinds, which asks WidgetKit for a reload only when the stored value changed. The app shows the answer for each save: "Save 3: changed, widget reload requested." or "Save 4: unchanged, no reload requested.", and has a button that saves the same settings again.
 - **The timeline in the extension.** `PrayerTimelineProvider.timeline(settings:now:)` is a pure function the extension's `TimelineProvider` calls and the tests call with a fixed clock. Without settings it returns one setup-required entry that never reloads. With settings it builds `PrayerSchedule(source: CalculationSource(…), location:)` and `PrayerTimelineBuilder` with `.stateChanges` over the default 48-hour horizon: an entry wherever the state changes, the timeline-expired entry at `validUntil`, and a reload halfway there. It enables `includeDayBoundaries` so the builder adds midnight entries in the place's zone within the same entry budget.
 - **A dynamic countdown.** The countdown is SalahUI's live one, `Text(timerInterval:)`, so the timeline needs entries only where the state changes.
+- **SalahUI's own look and an app's.** The PhoneWidgets widget draws everything with styles of its own. The Today's times widget leaves the list in SalahUI's plain style and sets only its colors.
 - **The app's own words for every state** (`WidgetDisplay` and `WidgetWording`):
 
 | State | When | What the widget says |
@@ -22,7 +23,9 @@ PhoneWidgets is SalahKit's widget example. It builds on [CalculatedPhone](../Cal
 
 Times are always in the place's time zone, whatever the device's, because SalahUI's components format them in the zone they're given. In the extension the countdowns are live; where the app draws an entry of a fixed moment (Widget states, the preview), they show the time left at the entry's date (`PrayerCountdown.Mode.staticText`), because a live timer counts from the real clock.
 
-### Widget families
+### The widgets
+
+The **PhoneWidgets** widget, in every family:
 
 | Family | Content |
 |---|---|
@@ -33,11 +36,13 @@ Times are always in the place's time zone, whatever the device's, because SalahU
 | `accessoryRectangular` | The next prayer's name and time, then the countdown or the note |
 | `accessoryInline` | The next prayer and its time on one line |
 
+The **Today's times** widget, in `systemLarge` only: the place, and the day's `PrayerTimesList` in SalahUI's plain style, whose next row counts down beside its time.
+
 The setup, unavailable and expired states replace these with a symbol and the app's words in every family.
 
 ### The app
 
-- **Place:** Makkah (the default when setting up), London, Tromsø (partial days around midsummer) and invalid coordinates (a latitude of 95°, for the unavailable view).
+- **Place:** Makkah (the default when setting up), London, New York, Tromsø (partial days around midsummer) and invalid coordinates (a latitude of 95°, for the unavailable view).
 - **Method:** Umm al-Qura, Muslim World League, Egyptian, ISNA and Karachi.
 - **Language:** English or Arabic, for the widget's names and words whatever the phone's language. The app follows it too, right to left in Arabic.
 - **Widget states:** every state above, in every family, drawn with the extension's own view code (`PrayerWidgetView`) from entries made by the extension's own provider function. The partial day is Tromsø at 15:00 on 21 June 2026, between Dhuhr and Asr; the others use the app's clock. A calculation knows its next prayer whenever it knows anything (after Asr in Tromsø, Maghrib could fall anywhere until the next Dhuhr, so the state is unavailable), so the unknown-next-prayer sample comes from a one-day timetable after its last Isha, built with the same `PrayerTimelineBuilder`.
@@ -63,7 +68,7 @@ These are the journeys' screenshot attachments, exported from a test run on an i
 Both targets declare the App Group in their entitlements (`PhoneWidgets/PhoneWidgets.entitlements`, `Widgets/Widgets.entitlements`), generated from `project.yml`. The group is the build setting `APP_GROUP_IDENTIFIER` in `Config/Shared.xcconfig`; the build also writes it into the `AppGroupIdentifier` key of each target's Info.plist, where `PhoneWidgetsID.appGroup` reads it, so the code always opens the group the entitlements grant. The app's bundle identifier is `APP_BUNDLE_IDENTIFIER`, and the extension's (`.Widgets` after it) and the test bundles' follow it. No team is committed.
 
 - **Simulator:** no signing needed. Xcode signs simulator builds ad hoc and embeds the entitlements in the binaries, and the simulator honors the App Group: the app's saved settings reach the extension, as the Home Screen journey shows.
-- **Device:** copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` (gitignored) and set your team, then uncomment `APP_BUNDLE_IDENTIFIER` and `APP_GROUP_IDENTIFIER` to name a bundle identifier and an App Group of your own. Apple registers an identifier and a group to one team, so a build signed with yours needs its own. Xcode's automatic signing registers the two bundle identifiers and the App Group. To ship your own app, set your identifiers in `Config/Shared.xcconfig` and change the widget kind.
+- **Device:** copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` (gitignored) and set your team, then uncomment `APP_BUNDLE_IDENTIFIER` and `APP_GROUP_IDENTIFIER` to name a bundle identifier and an App Group of your own. Apple registers an identifier and a group to one team, so a build signed with yours needs its own. Xcode's automatic signing registers the two bundle identifiers and the App Group. To ship your own app, set your identifiers in `Config/Shared.xcconfig` and change the widgets' kinds.
 
 `PrivacyInfo.xcprivacy` in each target declares App Group `UserDefaults` access with reason `1C8F.1`. Neither target uses the standard defaults. The diagnostics log is a file in the App Group container and needs no required-reason API.
 
@@ -93,7 +98,7 @@ The example's targets set `SWIFT_DEFAULT_ACTOR_ISOLATION` to `$(PHONEWIDGETS_ISO
 | `-now 2026-10-14T14:00:00+03:00` | Start the app's clock at this ISO 8601 instant (the preview and Widget states). The extension always uses the real clock. |
 | `-frozen` | Keep the app's clock at `-now` |
 | `-cleanStart` | Remove the stored settings first, as on a fresh install. The widget reloads into its setup prompt. |
-| `-place makkah` | `makkah`, `london`, `tromso` or `invalid`; saved |
+| `-place makkah` | `makkah`, `london`, `newyork`, `tromso` or `invalid`; saved |
 | `-method ummAlQura` | A `CalculationMethod` raw value; saved |
 | `-language ar` | `en` or `ar`; saved |
 
@@ -109,10 +114,21 @@ The example's targets set `SWIFT_DEFAULT_ACTOR_ISOLATION` to `$(PHONEWIDGETS_ISO
 - `PhoneWidgetsUITests` runs the real app and the real extension:
   - `AppJourneys`: setting up, saving the same settings again ("unchanged"), changing the place, method and language ("reload requested"), a relaunch; launch arguments that apply once (a regression test: the app used to make its store in a view's initializer, which SwiftUI ran again when the language changed, and the discarded store saved the launch arguments over the change; the Home Screen journey found it); and the Widget states screen in English and Arabic, asserting the setup, normal, partial (with a known and an unknown next prayer), unavailable and expired wording, and that an unknown next prayer and an expired timeline show no countdown; the VoiceOver labels above; and every state at the largest text size, where each family's text stays inside its widget.
   - `HomeScreenJourney`: adds the medium widget through Springboard and checks the real extension. Hosted CI runners skip it (see below).
+  - `CountdownJourney`: adds the Today's times widget through Springboard and checks that the next prayer's row counts down beside its time, in Arabic and then in English. Hosted CI runners run it (see below).
 
-## The Home Screen journey
+## The Home Screen journeys
 
-`HomeScreenJourney` drives Springboard as a person does: a long press on empty space, Edit, Add Widget, PhoneWidgets in the list, the medium page, Add Widget, Done. Springboard's accessibility tree exposes the placed widget's text and the identifiers its views set (`widget.title`, `widget.row.fajr`, …), so the journey asserts what the real extension drew. Then it:
+The two journeys drive Springboard as a person does: a long press on empty space, Edit, Add Widget, PhoneWidgets in the gallery's search, the widget in its size, Add Widget, Done. Springboard's accessibility tree exposes the placed widget's text and the identifiers its views set (`widget.title`, `widget.row.fajr`, …), so the journeys assert what the real extension drew.
+
+The gallery lists an app's widgets once the system has read them, which it does when the app is opened. A simulator that has just started for the first time doesn't always do that: of 36 such simulators on GitHub's hosted runners (iOS 26.2), at least 5 never did. Their gallery doesn't list PhoneWidgets, and a journey there fails with "the gallery doesn't list the app". On three of the five, opening the app again, installing it again and restarting the system's widget service didn't help, and starting the simulator a second time did, every time. Any journey that adds an app's widget can run into this. Shut the simulator down and run the journey once more:
+
+```sh
+xcrun simctl shutdown <udid>
+```
+
+### HomeScreenJourney
+
+It adds the medium widget. Then it:
 
 1. checks the setup-required view after `-cleanStart`, which leaves the App Group without settings as a fresh install does;
 2. sets up Makkah in English, waits for the extension's log record of those settings, and finds "Fajr" on the Home Screen;
@@ -127,13 +143,23 @@ On an iPhone 17 simulator with iOS 27.0 (Xcode 27.0, an M2 Pro Mac), the journey
 
 WidgetKit's reload policy shows up in that run. Its daemon's log (`xcrun simctl spawn <udid> log show --predicate 'process == "chronod"'`) says "Allowing first refresh while foreground" for the first reload the app asks for while it's in the foreground, "Throttling additional refresh request while foreground" for later ones, and runs a held reload when the app goes to the background ("Flushing pending reload request due to background transition") or after about 90 seconds. So the journey goes to the Home Screen after each change it waits for. An app should expect the same: a burst of saves while the user edits settings reaches the widget when they leave the app.
 
-It skips itself when `PHONEWIDGETS_SKIP_HOME_SCREEN=1`, which CI sets: Springboard's editing UI and WidgetKit's timing on a cold hosted simulator aren't something every pull request should depend on. Run it locally:
+It skips itself when `PHONEWIDGETS_SKIP_HOME_SCREEN=1`, which CI sets: it waits for WidgetKit to run the extension after each of four saves, and a cold hosted simulator doesn't do that on a schedule every pull request should depend on. Run it locally:
 
 ```sh
 xcodebuild test -project PhoneWidgets.xcodeproj -scheme PhoneWidgets \
   -destination 'platform=iOS Simulator,name=iPhone 17' \
   -only-testing:PhoneWidgetsUITests/HomeScreenJourney
 ```
+
+### CountdownJourney
+
+A list's live countdown can go missing in a real widget and nowhere else, because the system lays live text out differently there ([RFC 0004](../../docs/rfcs/0004-widgets-and-ui.md) §6.4). So this journey runs in CI too, where the simulator is started again first (see above). It sets up a place whose day still has a prayer to come (Makkah, or New York once it's evening in Makkah) in Arabic, adds the Today's times widget, and waits until the widget lists the day. The widget's placeholder is always in English, so Arabic names mean that the extension's own timeline has arrived. The journey then reads the widget twice, three seconds apart. Exactly one row must have a countdown, between the name and the time, with less time left on the second reading. In a picture of the widget, what's drawn between the name and the time must end right beside the time. Then it does the same in English, from left to right.
+
+It repeats the long press when it misses, and never a check of the countdown. Its failure says what went wrong:
+
+- "The widget … couldn't be placed": a step in Springboard didn't work, or the gallery doesn't list the app (see above).
+- "The widget is placed, but it doesn't list the day": the extension is late, or the widget is blank, as one is that gives live text a fixed size.
+- "The widget is placed, but the countdown is missing", or isn't drawn, isn't beside the time, or doesn't run.
 
 ## The diagnostics log
 

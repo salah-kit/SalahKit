@@ -375,6 +375,23 @@
         }
       }
     },
+    "New York" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "نيويورك"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New York"
+          }
+        }
+      }
+    },
     "Next prayer unknown" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -732,6 +749,23 @@
         }
       }
     },
+    "The day's times and the next countdown." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "أوقات اليوم والعد التنازلي للصلاة التالية."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The day's times and the next countdown."
+          }
+        }
+      }
+    },
     "The extension appends a record on every timeline it builds and keeps the last 200. Diagnostics only: a widget doesn't need this." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -864,6 +898,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Times need refreshing"
+          }
+        }
+      }
+    },
+    "Today's times" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "أوقات اليوم"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Today's times"
           }
         }
       }

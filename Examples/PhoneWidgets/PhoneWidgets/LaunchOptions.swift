@@ -14,7 +14,7 @@ nonisolated struct LaunchOptions: Equatable, Sendable {
   var frozen = false
   /// `-cleanStart`: remove the stored settings, as on a fresh install, before anything else.
   var cleanStart = false
-  /// `-place makkah|london|tromso|invalid`.
+  /// `-place makkah|london|newyork|tromso|invalid`.
   var place: Place?
   /// `-method <name>`: a `CalculationMethod` raw value such as `ummAlQura`.
   var method: CalculationMethod?

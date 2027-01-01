@@ -15,8 +15,12 @@ nonisolated enum PhoneWidgetsID {
   static let appGroup =
     Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String
     ?? "group.com.omarkhaled.salah.examples.PhoneWidgets"
-  /// The widget's kind, which the app names when it asks WidgetKit for a reload.
+  /// The prayer widget's kind, which the app names when it asks WidgetKit for a reload.
   static let widgetKind = "com.omarkhaled.salah.examples.PhoneWidgets.prayers"
+  /// The kind of the widget with today's times.
+  static let todayKind = "com.omarkhaled.salah.examples.PhoneWidgets.today"
+  /// Every widget that shows the settings.
+  static let widgetKinds = [widgetKind, todayKind]
   /// The `os.Logger` subsystem of both targets.
   static let logSubsystem = "com.omarkhaled.salah.examples.PhoneWidgets"
 }
@@ -123,6 +127,9 @@ nonisolated struct Place: Codable, Hashable, Identifiable, Sendable {
   static let london = Place(
     id: "london", latitude: 51.5074, longitude: -0.1278, zone: "Europe/London", country: "GB",
     name: "London")
+  static let newYork = Place(
+    id: "newyork", latitude: 40.7128, longitude: -74.0060, zone: "America/New_York",
+    country: "US", name: "New York")
   /// North of the Arctic Circle: around midsummer the Sun doesn't set, so Fajr, sunrise,
   /// Maghrib and Isha can't be calculated and the days are partial.
   static let tromso = Place(
@@ -133,7 +140,7 @@ nonisolated struct Place: Codable, Hashable, Identifiable, Sendable {
     id: "invalid", latitude: 95, longitude: 0, zone: "UTC", country: nil,
     name: "Invalid coordinates")
 
-  static let presets: [Place] = [makkah, london, tromso, invalid]
+  static let presets: [Place] = [makkah, london, newYork, tromso, invalid]
 
   /// The preset with this identifier.
   static func preset(_ id: String) -> Place? {

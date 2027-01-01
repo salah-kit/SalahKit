@@ -15,7 +15,7 @@ nonisolated enum SaveOutcome: Hashable, Sendable {
 
 /// The settings the app shows, saved to the App Group on every change.
 ///
-/// Every save goes through `SharedValue.save(_:reloading:)` with the widget's kind, which asks
+/// Every save goes through `SharedValue.save(_:reloading:)` with the widgets' kinds, which asks
 /// for a reload only when the stored value changed; the store keeps that answer so the app can
 /// show it.
 @MainActor
@@ -37,7 +37,7 @@ final class SettingsStore {
   init(shared: SharedValue<WidgetSettings> = .widgetSettings, options: LaunchOptions) {
     self.shared = shared
     if options.cleanStart {
-      _ = try? shared.save(nil, reloading: [PhoneWidgetsID.widgetKind])
+      _ = try? shared.save(nil, reloading: PhoneWidgetsID.widgetKinds)
     }
     settings = shared.load()
     if options.changesSettings {
@@ -61,7 +61,7 @@ final class SettingsStore {
   private func save(_ value: WidgetSettings) {
     saveCount += 1
     do {
-      let changed = try shared.save(value, reloading: [PhoneWidgetsID.widgetKind])
+      let changed = try shared.save(value, reloading: PhoneWidgetsID.widgetKinds)
       lastSave = changed ? .reloadRequested : .unchanged
       settings = value
     } catch {

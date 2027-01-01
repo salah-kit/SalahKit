@@ -502,11 +502,11 @@ jobs:
       # them differently over time, so the step picks the first available iPhone; without one,
       # the job stays build-only and says so (STANDARD.md, CI).
       #
-      # The Home Screen journey (HomeScreenJourney) skips itself here with XCTSkip: it adds the
-      # widget through Springboard's editing UI and waits on WidgetKit to run the real extension,
-      # which a cold hosted simulator doesn't do on a schedule a pull request should depend on.
-      # It runs on a local simulator; the README says how. TEST_RUNNER_ variables reach the test
-      # runner with the prefix removed.
+      # Two journeys put a widget on the Home Screen. CountdownJourney has the next step to itself.
+      # HomeScreenJourney skips itself with XCTSkip: it waits on WidgetKit to run the real extension
+      # after each of four saves, which a cold hosted simulator doesn't do on a schedule a pull
+      # request should depend on. It runs on a local simulator; the README says how. TEST_RUNNER_
+      # variables reach the test runner with the prefix removed.
       - name: Unit tests and journeys on an iPhone simulator
         env:
           TEST_RUNNER_PHONEWIDGETS_SKIP_HOME_SCREEN: "1"
@@ -521,8 +521,27 @@ jobs:
           scripts/check-test-leftovers.sh --simulator "${udid}" xcodebuild test \
             -project Examples/PhoneWidgets/PhoneWidgets.xcodeproj -scheme PhoneWidgets \
             -destination "id=${udid}" \
+            -skip-testing:PhoneWidgetsUITests/CountdownJourney \
             -derivedDataPath Examples/PhoneWidgets/.derived/test \
             -resultBundlePath Examples/PhoneWidgets/.derived/PhoneWidgets.xcresult
+
+      # Only a real widget can lose its live countdown (docs/rfcs/0004-widgets-and-ui.md, section
+      # 6.4), so this journey puts one on the Home Screen. A simulator that has just started for the
+      # first time doesn't always read a new app's widgets. Its widget gallery then never lists the
+      # app, until the simulator is started again. So it's shut down here, and xcodebuild starts it.
+      - name: The live countdown in a real widget
+        run: |
+          udid="$(xcrun simctl list devices available | grep -E '^ +iPhone' | head -n 1 \
+            | grep -oE '[0-9A-F]{8}-([0-9A-F]{4}-){3}[0-9A-F]{12}' || true)"
+          # Without a simulator, the step above has said so.
+          [[ -n "${udid}" ]] || exit 0
+          xcrun simctl shutdown "${udid}" || true  # It may be off already.
+          scripts/check-test-leftovers.sh --simulator "${udid}" xcodebuild test-without-building \
+            -project Examples/PhoneWidgets/PhoneWidgets.xcodeproj -scheme PhoneWidgets \
+            -destination "id=${udid}" \
+            -only-testing:PhoneWidgetsUITests/CountdownJourney \
+            -derivedDataPath Examples/PhoneWidgets/.derived/test \
+            -resultBundlePath Examples/PhoneWidgets/.derived/PhoneWidgets-countdown.xcresult
 
       # The unit tests again, built as a developer signing with another team would build
       # them: under identifiers other than the example's own. With the example's own, the App
@@ -553,6 +572,7 @@ jobs:
           # skips a hidden folder.
           path: |
             Examples/PhoneWidgets/.derived/PhoneWidgets.xcresult
+            Examples/PhoneWidgets/.derived/PhoneWidgets-countdown.xcresult
             Examples/PhoneWidgets/.derived/PhoneWidgets-identifiers.xcresult
           if-no-files-found: ignore
 

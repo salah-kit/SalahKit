@@ -58,7 +58,7 @@ struct SettingsTests {
     #expect(store.lastSave == .reloadRequested)
     #expect(store.settings == .defaults)
     #expect(recorder.shared.load() == .defaults)
-    #expect(recorder.reloads == [[PhoneWidgetsID.widgetKind]])
+    #expect(recorder.reloads == [[PhoneWidgetsID.widgetKind, PhoneWidgetsID.todayKind]])
 
     store.saveAgain()
     #expect(store.lastSave == .unchanged)

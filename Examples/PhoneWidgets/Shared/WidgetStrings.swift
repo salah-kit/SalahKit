@@ -42,6 +42,7 @@ nonisolated struct WidgetStrings: Sendable {
     switch place.id {
     case Place.makkah.id: self("Makkah")
     case Place.london.id: self("London")
+    case Place.newYork.id: self("New York")
     case Place.tromso.id: self("Tromsø")
     case Place.invalid.id: self("Invalid coordinates")
     default: place.location.name ?? place.id

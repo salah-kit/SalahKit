@@ -45,6 +45,48 @@ struct PrayerWidgetView: View {
   }
 }
 
+/// The widget with today's times: a `PrayerTimesList` in SalahUI's plain style, in the widget's
+/// colors. The next prayer's row counts down by itself.
+///
+/// The other widget's list has a row style of its own, without a countdown.
+struct TodayWidgetView: View {
+  let entry: PrayerEntry
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.widgetCountdownMode) private var countdownMode
+
+  var body: some View {
+    let strings = WidgetStrings(language: entry.content.language)
+    let palette = WidgetPalette.of(colorScheme)
+    content(strings: strings, palette: palette)
+      .environment(\.locale, strings.locale)
+      .environment(\.layoutDirection, strings.isRightToLeft ? .rightToLeft : .leftToRight)
+      .containerBackground(for: .widget) { palette.surface.color }
+  }
+
+  @ViewBuilder
+  private func content(strings: WidgetStrings, palette: WidgetPalette) -> some View {
+    if case .times(let times) = WidgetDisplay(entry.content), let day = times.day,
+      let context = entry.content.context
+    {
+      VStack(alignment: .leading, spacing: 8) {
+        Text(verbatim: strings.placeName(context.place))
+          .font(.headline)
+          .accessibilityIdentifier("today.place")
+        PrayerTimesList(
+          day: day, state: times.state, names: strings.names, countdown: countdownMode)
+        Spacer(minLength: 0)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      // The plain style's tint, primary and secondary colors.
+      .tint(palette.accent.color)
+      .foregroundStyle(palette.ink.color, palette.secondaryInk.color)
+    } else {
+      // The other states look as they do in the prayer widget.
+      WidgetContent(entry: entry, family: .systemLarge, strings: strings, palette: palette)
+    }
+  }
+}
+
 extension WidgetFamily {
   /// Whether the family is a Lock Screen accessory.
   var isAccessory: Bool {
