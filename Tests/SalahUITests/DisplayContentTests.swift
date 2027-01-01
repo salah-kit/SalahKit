@@ -211,6 +211,38 @@ struct DisplayContentTests {
     #expect(countdown.compactText(locale: english) == "2:15")
     #expect(countdown.spokenText(locale: english) == "2 hours, 15 minutes")
   }
+
+  /// The live timer rounds up: with 59 minutes and 59.2 seconds left, it still shows `1:00:00`.
+  @Test(
+    "a live timer's longest text: the time left at its start, rounded up to a second",
+    arguments: [
+      (0, "0:00"), (5, "0:05"), (600, "10:00"), (3_599, "59:59"), (3_599.2, "1:00:00"),
+      (7_325, "2:02:05"), (36_000, "10:00:00"), (90_000, "25:00:00"),
+    ] as [(TimeInterval, String)])
+  func timerText(seconds: TimeInterval, text: String) {
+    let now = PrayerFixtures.approaching.date
+    let countdown = CountdownContent(from: now, to: now + seconds)
+    #expect(countdown.timerText(locale: Locale(identifier: "en")) == text)
+  }
+
+  @Test("a live timer's longest text uses the locale's digits")
+  func timerTextDigits() {
+    let now = PrayerFixtures.approaching.date
+    let countdown = CountdownContent(from: now, to: now + 7_325)
+    #expect(countdown.timerText(locale: PrayerLocale.resolved("ar")) == "٢:٠٢:٠٥")
+  }
+
+  @Test("a live timer's room has a line for each digit, in the locale's digits")
+  func timerRoom() {
+    let now = PrayerFixtures.approaching.date
+    let countdown = CountdownContent(from: now, to: now + 905)
+    #expect(
+      countdown.timerRoom(locale: Locale(identifier: "en")).split(separator: "\n") == [
+        "00:00", "11:11", "22:22", "33:33", "44:44", "55:55", "66:66", "77:77", "88:88", "99:99",
+      ])
+    let arabic = countdown.timerRoom(locale: PrayerLocale.resolved("ar")).split(separator: "\n")
+    #expect(arabic.count == 10 && arabic.first == "٠٠:٠٠" && arabic.last == "٩٩:٩٩")
+  }
 }
 
 /// A calculated-style source whose Fajr falls at 23:45 the evening before its owning day, as

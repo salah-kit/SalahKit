@@ -26,7 +26,7 @@
     private let selection: PrayerFocus.Selection
     private let mode: PrayerCountdown.Mode
     @Environment(\.locale) private var locale
-    @Environment(\.prayerTimerFrozen) private var frozen
+    @Environment(\.prayerTimerDisplay) private var display
     @Environment(\.nextPrayerStyle) private var style
 
     /// Creates a view of the state's next prayer.
@@ -62,8 +62,8 @@
           Text(verbatim: $0).accessibilityLabel(Text(verbatim: content.name ?? $0))
         },
         time: content.time.map { Text(verbatim: $0) },
-        countdown: content.countdown?.text(mode: mode, locale: locale, frozen: frozen),
-        countUp: content.countUp?.elapsedText(mode: mode, locale: locale, frozen: frozen),
+        countdown: content.countdown?.timer(mode: mode, locale: locale, display: display),
+        countUp: content.countUp?.elapsedTimer(mode: mode, locale: locale, display: display),
         justStarted: content.justStarted.map { Text(verbatim: $0) })
       if let style {
         style.makeBody(configuration)

@@ -13,7 +13,7 @@
   ///   func makeBody(configuration: Configuration) -> some View {
   ///     VStack {
   ///       configuration.abbreviation ?? Text(verbatim: "–")
-  ///       configuration.countdown?.monospacedDigit()
+  ///       configuration.countdown?.monospacedDigit().multilineTextAlignment(.center)
   ///     }
   ///   }
   /// }
@@ -22,7 +22,9 @@
   ///   .nextPrayerStyle(CircularStyle())
   /// ```
   ///
-  /// Without a style, the view uses ``PlainNextPrayerStyle``.
+  /// Without a style, the view uses ``PlainNextPrayerStyle``. A style that shows the live countdown
+  /// in a widget, beside other text or in a layout that depends on its width, has to give it room:
+  /// see ``NextPrayerConfiguration/countdown``.
   @MainActor @preconcurrency
   public protocol NextPrayerStyle {
     /// The view for the next prayer.
@@ -59,15 +61,43 @@
 
     /// The countdown to the focused event, live or static as requested; `nil` for a count-up
     /// or an unknown focus. It is never made up.
+    ///
+    /// In a widget, a live countdown fills the width it's offered and has no width of its own.
+    /// `ViewThatFits` never picks a view that contains it, and with `fixedSize()`, on the
+    /// countdown or on a view around it, the whole widget stays blank. An app or a preview
+    /// shows neither: see <doc:StylingRowsAndCards#Give-a-live-countdown-room-in-a-widget>.
     public let countdown: Text?
 
     /// The elapsed time since the focused prayer started, live or static as requested;
     /// `nil` for a countdown or an unknown focus. The text is unsigned: styles supply wording.
+    /// In a widget, a live count-up needs the same room as a live ``countdown``.
     public let countUp: Text?
 
     /// The name of the prayer that just started, while it's inside its just-started window;
     /// otherwise `nil`.
     public let justStarted: Text?
+
+    /// The countdown or the count-up with a width of its own in a widget too, for the plain
+    /// style.
+    let timer: TimerText?
+
+    /// Creates a next prayer's configuration. The timer texts and `timer` are set together, so
+    /// the plain style can't miss one that a custom style gets.
+    @MainActor
+    init(
+      state: PrayerState, focus: PrayerFocus?, name: Text?, abbreviation: Text?, time: Text?,
+      countdown: TimerText?, countUp: TimerText?, justStarted: Text?
+    ) {
+      self.state = state
+      self.focus = focus
+      self.name = name
+      self.abbreviation = abbreviation
+      self.time = time
+      self.countdown = countdown?.text
+      self.countUp = countUp?.text
+      self.justStarted = justStarted
+      timer = countdown ?? countUp
+    }
   }
 
   /// The default look: the just-started prayer when there is one, then the next prayer's name,
@@ -102,7 +132,7 @@
           .foregroundStyle(.secondary)
           .lineLimit(1)
           .minimumScaleFactor(0.7)
-        if let timer = configuration.countdown ?? configuration.countUp {
+        if let timer = configuration.timer {
           timer
             .font(.title2)
             .fontWeight(.semibold)

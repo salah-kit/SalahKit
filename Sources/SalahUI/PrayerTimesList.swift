@@ -81,7 +81,7 @@
     let mode: PrayerCountdown.Mode
     let missing: [PrayerKind: ScheduleGapReason]
     @Environment(\.locale) private var locale
-    @Environment(\.prayerTimerFrozen) private var frozen
+    @Environment(\.prayerTimerDisplay) private var display
     @Environment(\.prayerRowStyle) private var style
 
     var body: some View {
@@ -104,7 +104,7 @@
           kind: row.event.kind, event: row.event, gapReason: nil, status: row.status,
           name: Text(verbatim: row.name), time: Text(verbatim: row.time),
           dayOffset: row.dayOffset, dayOffsetText: row.dayOffsetText.map { Text(verbatim: $0) },
-          countdown: row.countdown?.text(mode: mode, locale: locale, frozen: frozen))
+          countdown: row.countdown?.timer(mode: mode, locale: locale, display: display))
       case .missing(_, let kind, let reason, let name):
         PrayerRowConfiguration(
           kind: kind, event: nil, gapReason: reason, status: nil,

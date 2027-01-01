@@ -29,6 +29,37 @@ nonisolated struct CountdownContent: Hashable, Sendable {
   func spokenText(locale: Locale) -> String {
     PrayerDurationFormat.string(seconds, width: .spoken, locale: locale)
   }
+
+  /// The first and longest text a live timer shows from `start` on, such as `1:47:00`: the time
+  /// left at `start`, as `Text(timerInterval:)` writes it, which rounds up to a whole second.
+  func timerText(locale: Locale) -> String {
+    let seconds = seconds.rounded(.up)
+    let pattern: Duration.TimeFormatStyle.Pattern =
+      seconds < 3_600
+      ? .minuteSecond(padMinuteToLength: 1) : .hourMinuteSecond(padHourToLength: 1)
+    return Duration.seconds(seconds).formatted(.time(pattern: pattern).locale(locale))
+  }
+
+  /// Text as wide as the widest a live timer shows from `start` on: ``timerText(locale:)`` with
+  /// each of its digits a 0, then a 1 and so on, a line for each.
+  ///
+  /// The longest text isn't always the widest. Many fonts have no monospaced digits: in Papyrus at
+  /// 20 points, `1:11:11` is 37 points wide and a later `1:08:40` is 66.
+  func timerRoom(locale: Locale) -> String {
+    let longest = timerText(locale: locale)
+    return (0..<10).map { digit in
+      String(longest.map { Self.digit(digit, like: $0) })
+    }.joined(separator: "\n")
+  }
+
+  /// `digit` in the script of `character`, or `character` itself when it's no digit. Unicode has
+  /// the ten decimal digits of a script one after the other.
+  private static func digit(_ digit: UInt32, like character: Character) -> Character {
+    guard let value = character.wholeNumberValue, let scalar = character.unicodeScalars.first,
+      let sibling = Unicode.Scalar(scalar.value - UInt32(value) + digit)
+    else { return character }
+    return Character(sibling)
+  }
 }
 
 /// Clock times in a schedule's time zone.

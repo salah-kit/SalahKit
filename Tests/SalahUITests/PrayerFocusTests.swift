@@ -115,7 +115,7 @@ struct PrayerFocusTests {
       )
       .nextPrayerStyle(FocusProbeStyle())
       .environment(\.locale, locale)
-      .environment(\.prayerTimerFrozen, true)
+      .environment(\.prayerTimerDisplay, .frozen)
       let expected = VStack {
         Text(verbatim: "Dhuhr")
         Text(verbatim: DisplayContentTests.clock("13:07"))

@@ -18,7 +18,7 @@
 
     func height(_ view: some View, width: CGFloat) throws -> Int {
       let renderer = ImageRenderer(
-        content: view.frame(width: width).environment(\.prayerTimerFrozen, true))
+        content: view.frame(width: width).environment(\.prayerTimerDisplay, .frozen))
       renderer.scale = 1
       renderer.proposedSize = ProposedViewSize(width: width, height: nil)
       return try #require(renderer.cgImage).height

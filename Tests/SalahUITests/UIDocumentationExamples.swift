@@ -61,6 +61,34 @@ struct UIDocumentationExamples {
     }
   }
 
+  struct CountdownRow: PrayerRowStyle {
+    func makeBody(configuration: Configuration) -> some View {
+      // A row that's too narrow for the countdown leaves it out.
+      ViewThatFits(in: .horizontal) {
+        row(configuration, countdown: configuration.countdown)
+        row(configuration, countdown: nil)
+      }
+      .monospacedDigit()
+    }
+
+    private func row(_ configuration: Configuration, countdown: Text?) -> some View {
+      HStack {
+        configuration.name
+        Spacer()
+        if let countdown {
+          // Room for the countdown's text, which stays at the end of it, beside the time.
+          Text(verbatim: "00:00:00")
+            .hidden()
+            .overlay(alignment: .trailing) {
+              countdown.multilineTextAlignment(.trailing)
+            }
+        }
+        configuration.time
+      }
+      .lineLimit(1)
+    }
+  }
+
   struct CardStyle: NextPrayerStyle {
     func makeBody(configuration: Configuration) -> some View {
       VStack(alignment: .leading, spacing: 4) {
@@ -87,7 +115,7 @@ struct UIDocumentationExamples {
     func makeBody(configuration: Configuration) -> some View {
       VStack(spacing: 0) {
         configuration.abbreviation ?? Text(verbatim: "–")
-        configuration.countdown?.font(.caption2).monospacedDigit()
+        configuration.countdown?.font(.caption2).monospacedDigit().multilineTextAlignment(.center)
       }
     }
   }
@@ -104,6 +132,8 @@ struct UIDocumentationExamples {
         // The day's times with your row style. Unknown times get no status and no countdown.
         PrayerTimesList(day: day, state: state, names: names)
           .prayerRowStyle(LanternRow())
+        PrayerTimesList(day: day, state: state, names: names)
+          .prayerRowStyle(CountdownRow())
         NextPrayerView(state: state, names: names, timeZone: zone, countdown: .staticText)
         arabic
         NextPrayerView(state: state, names: names, timeZone: zone)

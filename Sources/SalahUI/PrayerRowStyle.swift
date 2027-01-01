@@ -26,7 +26,8 @@
   ///   .prayerRowStyle(LanternRow())
   /// ```
   ///
-  /// Without a style, rows use ``PlainPrayerRowStyle``.
+  /// Without a style, rows use ``PlainPrayerRowStyle``. A style that shows the live countdown in a
+  /// widget has to give it room: see ``PrayerRowConfiguration/countdown``.
   @MainActor @preconcurrency
   public protocol PrayerRowStyle {
     /// The view for one row.
@@ -77,7 +78,36 @@
 
     /// The countdown to the event when it's the next one, live or static as the list was asked;
     /// otherwise `nil`.
+    ///
+    /// In a widget, a live countdown fills the width it's offered and has no width of its own.
+    /// `ViewThatFits` never picks a row that contains it, and with `fixedSize()`, on the countdown
+    /// or on a view around it, the whole widget stays blank. An app or a preview shows neither.
+    /// Give it room instead, as the row in
+    /// <doc:StylingRowsAndCards#Give-a-live-countdown-room-in-a-widget> does.
     public let countdown: Text?
+
+    /// The countdown with a width of its own in a widget too, for the plain style.
+    let timer: TimerText?
+
+    /// Creates a row's configuration. `countdown` and `timer` are set together, so the plain
+    /// style can't miss a countdown that a custom one gets.
+    @MainActor
+    init(
+      kind: PrayerKind, event: PrayerEvent?, gapReason: ScheduleGapReason?,
+      status: PrayerEventStatus?, name: Text, time: Text?, dayOffset: Int, dayOffsetText: Text?,
+      countdown: TimerText?
+    ) {
+      self.kind = kind
+      self.event = event
+      self.gapReason = gapReason
+      self.status = status
+      self.name = name
+      self.time = time
+      self.dayOffset = dayOffset
+      self.dayOffsetText = dayOffsetText
+      self.countdown = countdown?.text
+      timer = countdown
+    }
   }
 
   /// The default row: the name on the leading side, then the countdown and the time on the
@@ -132,10 +162,11 @@
         configuration.name
           .lineLimit(1)
         Spacer(minLength: 8)
-        if showsCountdown, let countdown = configuration.countdown {
-          countdown
+        if showsCountdown, let timer = configuration.timer {
+          timer.trailing()
             .font(.footnote)
             .monospacedDigit()
+            .lineLimit(1)
             .fixedSize()
         }
         HStack(alignment: .firstTextBaseline, spacing: 2) {

@@ -34,7 +34,7 @@
     func gallery(_ moment: PrayerFixtures.Moment, _ direction: Direction) -> some View {
       MomentGallery(moment: moment, locale: direction.locale)
         .environment(\.layoutDirection, direction.layout)
-        .environment(\.prayerTimerFrozen, true)
+        .environment(\.prayerTimerDisplay, .frozen)
     }
 
     @Test("every moment", arguments: moments, Direction.allCases)
@@ -68,7 +68,7 @@
       )
       .environment(\.locale, direction.locale)
       .environment(\.layoutDirection, direction.layout)
-      .environment(\.prayerTimerFrozen, true)
+      .environment(\.prayerTimerDisplay, .frozen)
       Snapshot.check(list, named: "narrow-\(id)-\(direction.rawValue)", width: 140)
     }
 

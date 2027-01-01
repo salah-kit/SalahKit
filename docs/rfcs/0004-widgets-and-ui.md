@@ -234,13 +234,13 @@ With `.stateChanges` and the default policy, a 48-hour timeline has 34 entries (
 
 - **`PrayerTimesList`** shows `day.events` in order, one row each. A row's `status` is `state?.status(of:)` (Core §4.7), `nil` without a state; its `countdown` is set only when the status is `.next`, from `state.date` to the event. `dayOffset` is `civil(event.time) − event.scheduleDay` in `day.timeZone`; `dayOffsetText` writes it with a sign in the locale's digits (`+1`, `+١`), `nil` for 0.
 - **`NextPrayerView`** reads `state.nextPrayer`: its name (Jumu'ah when declared, Core §4.9), abbreviation, time and countdown, all `nil` when it's unknown; and `state.justStarted`'s name. The abbreviation's accessibility label is the full name, so VoiceOver says "Asr" where a compact style shows "A". An unavailable schedule state has no `PrayerState`; apps word it themselves.
-- **`PrayerCountdown`** and every countdown text: `.live` is `Text(timerInterval: date...max(date, event.time), countsDown: true, showsHours: true)`; `.staticText` is `PrayerDurationFormat.string(seconds, locale:)` (compact, rounded down) with the spoken form as its accessibility label. Both show zero for an event already started.
+- **`PrayerCountdown`** and every countdown text: `.live` is `Text(timerInterval: date...max(date, event.time), countsDown: true, showsHours: true)`; `.staticText` is `PrayerDurationFormat.string(seconds, locale:)` (compact, rounded down) with the spoken form as its accessibility label. Both show zero for an event already started. In a widget live text has no ideal width (§6.4), so `PrayerCountdown` and the plain styles give theirs the ideal width of the widest text it will show. A configuration's `countdown` and `countUp` stay plain `Text`, and their documentation tells a custom style to give them room (§10.3).
 - **Clock and locale.** Times are the locale's short time format (`DateFormatter`'s `.short` time style; 0.2.0 used `Date.FormatStyle`'s `.shortened` time, which drops the hour's leading zero in 24-hour locales, issue #11) in the schedule's zone (`day.timeZone`, or `timeZone`) and the environment's locale and its calendar, never the device's zone. Names come from the `PrayerNames` passed in, in their own locale.
 
 ### 4.5 Styles
 
 - The style protocols follow `ButtonStyle`: `@MainActor`, a `makeBody(configuration:)` and a `Configuration` alias. `prayerRowStyle(_:)` and `nextPrayerStyle(_:)` store a type-erased style in the environment, so a style applies to every list or view below it; without one, the plain style draws.
-- `PlainPrayerRowStyle`: name leading; countdown, time and day offset trailing; next row semibold in the tint color, just-started semibold, passed rows secondary, rows without a status neutral; vertical padding of 3 points; one accessibility element (name, countdown, time, offset). The countdown and the time never wrap: a row too narrow for everything leaves out the countdown (`ViewThatFits`), so the name stays whole, and only a row too narrow for the name and the time truncates the name.
+- `PlainPrayerRowStyle`: name leading; countdown, time and day offset trailing; next row semibold in the tint color, just-started semibold, passed rows secondary, rows without a status neutral; vertical padding of 3 points; one accessibility element (name, countdown, time, offset). The countdown and the time never wrap: a row too narrow for everything leaves out the countdown (`ViewThatFits`), so the name stays whole, and only a row too narrow for the name and the time truncates the name, in a widget as in an app (§10.3).
 - `PlainNextPrayerStyle`: just-started name in the tint color (caption), name (headline) and time (subheadline, secondary), a dash for each when unknown, then the countdown (title 2, semibold) when known; one accessibility element. Each line stays one line and shrinks to fit (to 70 %, the countdown to 50 %).
 - The default styles use only text styles, so they follow Dynamic Type, and only stacks, so they mirror for right-to-left layouts.
 
@@ -296,6 +296,17 @@ CI builds SalahKit's targets, tests included, with MainActor default isolation. 
 
 The first `observe` called `MainActor.assumeIsolated` inside the main-queue block. In the helper process, which services the main queue with `dispatchMain()`, it trapped ("Incorrect actor executor assumption"). With a `Task` hop, the runtime still reported "data race detected: @MainActor function … was not called on the main thread", because the block passed to `notify_register_dispatch` inherited `observe`'s main-actor isolation. The block is now `@Sendable` and hops to the main actor. The cross-process test fails when the helper writes anything to standard error, and fails on the earlier code.
 
+### 6.4 Live text in a widget (2027-01-01)
+
+Measured inside a widget extension on an iPhone simulator (iOS 27.0, Xcode 27.0), with a `Layout` that logs what its content answers. On simulators of an iPhone with iOS 18.6 and an iPad with iPadOS 27.2, `Text(timerInterval:)` gives the same answers. In the Smart Stack of an Apple Watch simulator (watchOS 27.0) its ideal width is infinite too. An iPhone simulator with iOS 26.2 and a Mac's desktop (macOS 27) lose the countdown in the same way.
+
+- Live text answers an infinite ideal width, and takes all of any finite width it's offered: 300 points for 300, and 40 for 40, where it wraps. That holds for `Text(timerInterval:)`, `Text(_:style:)` with `.timer` and `.relative`, and `Text(.currentDate, format:)`. Static text, such as `Text(_:style: .time)`, answers its own width, as does all of it in an app, in the widget's placeholder and in `ImageRenderer`.
+- So `ViewThatFits`, which compares ideal widths, never picks a view that contains live text.
+- With `fixedSize()` on live text, or on a view around it, the system draws nothing of the whole entry.
+- None of this logs an error.
+- A custom `Layout` can offer live text a finite width in place of the ideal one. The text then lays out in that width, both alternatives above work, and the widget draws.
+- The text a countdown shows later can be wider than its first one. In a font without monospaced digits, such as Papyrus at 20 points, `1:11:11` is 37 points wide and `1:08:40` is 66, even with `monospacedDigit()`.
+
 ## 7. Tests and evidence
 
 - `SharedValueTests`: round trip, gating (an unchanged save doesn't rewrite the stored bytes), removal (also of an object that isn't data), undecodable data, encoding failure, an unavailable suite, independent keys, and the privacy manifest's contents.
@@ -306,6 +317,8 @@ The first `observe` called `MainActor.assumeIsolated` inside the main-queue bloc
 - `DisplayContentTests`: statuses, countdown placement, the schedule's zone across a clock change, day offsets both ways and in Arabic digits, declared Jumu'ah, and no countdown or name for an unknown next prayer.
 - `SnapshotTests`: the default styles at every SalahFixtures moment in English (left to right) and Arabic (right to left), Reykjavik's times after midnight and a declared Jumu'ah, and SwiftUI time zones that must render the same image. References are kept per macOS major version; an image fails when more than 8 pixels differ by more than 2 in a channel, and `SnapshotComparisonTests` shows that one changed digit, even in a caption, changes about 90 pixels or more. CI runs the suite again in a process at UTC+14, whose images must equal the references rendered at UTC: formatting in the device's zone fails 18 of the 20 cases.
 - `NarrowLayoutTests`: the plain styles at 140 and 56 points keep every time and countdown on one line; the snapshots `narrow-justStarted-en` and `narrow-beforeFajr-ar` show 140-point rows keeping the next prayer's name.
+- `TimerTextTests`, with a `Layout` that answers as live text does in a widget (§6.4): the timer takes the width of its room instead, `ViewThatFits` keeps it where that fits, and the room is as wide as every text the timer will show, in fonts with and without monospaced digits. Live text that knows its width, as in an app, lays out as if it were alone.
+- `WidgetStyleTests` draws the public views with real `Text` in place of the timer that is wider than any view and fills what it's offered. In both layout directions, a list's next row and the documented row of an app's own show the countdown's digits where an app's row does, and leave them out at the widths where an app's row does, with every time whole. A `PrayerCountdown` and the next prayer's countdown and count-up stay in a caller's `ViewThatFits`. With the plain row of 0.4.1 the countdown is left out. Without the stand-in, each view's live countdown runs by the clock.
 - Documentation: every Swift block of the two articles and of the README's widget and UI sections is compiled and run by tests.
 - `Examples/PhoneWidgets` and `Examples/WatchComplication` exercise both products in real extensions (§9).
 
@@ -418,3 +431,11 @@ those backgrounds at 4.5, so its historical suggestions agree with the new rule.
 
 Discussed on [#9](https://github.com/salah-kit/SalahKit/discussions/9), open for comments from
 2026-10-19 to 2026-10-26.
+
+### 10.3 Live countdowns in widgets (2027-01-01)
+
+Issue [#62](https://github.com/salah-kit/SalahKit/issues/62): in a widget, `PrayerTimesList` showed the next prayer's row without its default live countdown. The plain row chooses between a version with the countdown and one without it (`ViewThatFits`), and there live text is too wide for any row (§6.4). On the same ground, a `NextPrayerView` that a caller put in a `ViewThatFits` was never picked, and a list, a `NextPrayerView` or a `PrayerCountdown` with `fixedSize()` left the whole widget blank. Apps, previews and the snapshot tests showed none of it.
+
+Every countdown and count-up that SalahUI draws is now one internal view, `TimerText`. It gives live text without an ideal width that of the widest text it will show: for a countdown the time left at its start, and for a count-up the time elapsed so far, or an hour when that's longer, with each digit the widest of the ten. Where live text knows its width, `TimerText` changes nothing, so an app's layout stays as it was, to the pixel. In the plain row the countdown stays beside the time, also once it has lost its hour.
+
+The public API is unchanged. `PrayerRowConfiguration.countdown`, `NextPrayerConfiguration.countdown` and `countUp` are still plain `Text`, which a custom style can join with other text or put in a complication's label. Plain text can't carry a width, so a style has to make room for it in a widget. The properties' documentation says so, and the article "Styling rows and cards" shows a row that does, which the tests compile and draw.

@@ -27,6 +27,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- SalahUI's live countdowns show in widgets, on iPhone and on the Mac
+  ([#62](https://github.com/salah-kit/SalahKit/issues/62)). In a widget, live text has no width of
+  its own, so `PrayerTimesList`'s next row left its countdown out, a `NextPrayerView` inside a
+  `ViewThatFits` was never picked, and with `fixedSize()` on a list, a `NextPrayerView` or a
+  `PrayerCountdown` the whole widget stayed blank. Their ideal width is now that of the widest
+  text they will show. A style of your own still gets the countdown as plain `Text`; the article
+  "Styling rows and cards" shows how to give it room
+  ([RFC 0004](docs/rfcs/0004-widgets-and-ui.md), §10.3).
 - SalahAlerts' documentation names the content macOS doesn't keep: a relevance score, a target
   content identifier, and a Time Sensitive or critical level without its entitlement. An alert
   that asks for one is never confirmed on a Mac, and every `apply` adds it again

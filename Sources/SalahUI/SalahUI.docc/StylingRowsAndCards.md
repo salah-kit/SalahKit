@@ -117,7 +117,7 @@ struct CircularStyle: NextPrayerStyle {
   func makeBody(configuration: Configuration) -> some View {
     VStack(spacing: 0) {
       configuration.abbreviation ?? Text(verbatim: "–")
-      configuration.countdown?.font(.caption2).monospacedDigit()
+      configuration.countdown?.font(.caption2).monospacedDigit().multilineTextAlignment(.center)
     }
   }
 }
@@ -139,6 +139,63 @@ NextPrayerView(state: state, names: names, timeZone: zone, countdown: .staticTex
 
 The static text is SalahCore's compact duration, always rounded down, so the screen never shows
 a minute that hasn't passed. Both kinds stop at zero once the prayer has started.
+
+### Give a live countdown room in a widget
+
+In a widget, the system keeps live text running without your code, and lays it out in a way that
+no app, preview or rendered image shows:
+
+- **It fills the width it's offered,** with its text at the start. Between a name and a time, the
+  countdown starts right after the name, and in a centered card it isn't centered unless you ask
+  for it with `multilineTextAlignment(.center)`.
+- **It has no width of its own.** `ViewThatFits` never picks a view that contains it. With
+  `fixedSize()`, on the countdown or on a view around it, the whole widget stays blank. Nothing
+  logs an error.
+
+The default styles take care of both. ``PrayerCountdown`` fills the width it's offered too, but
+its ideal width is that of the widest text it will show. So it works in `ViewThatFits`, and with
+`multilineTextAlignment(.trailing)` and `fixedSize()` it stays beside the view that follows.
+
+A style of your own gets the countdown as a plain `Text`. On a line of its own, as in the card
+above, it needs nothing more, as long as no `ViewThatFits` or `fixedSize()` surrounds the card. In
+a row, give it room as wide as its widest text. It then stays beside the time in an app and in a
+widget, in both layout directions, and `ViewThatFits` can leave it out of a narrow row:
+
+```swift
+struct CountdownRow: PrayerRowStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    // A row that's too narrow for the countdown leaves it out.
+    ViewThatFits(in: .horizontal) {
+      row(configuration, countdown: configuration.countdown)
+      row(configuration, countdown: nil)
+    }
+    .monospacedDigit()
+  }
+
+  private func row(_ configuration: Configuration, countdown: Text?) -> some View {
+    HStack {
+      configuration.name
+      Spacer()
+      if let countdown {
+        // Room for the countdown's text, which stays at the end of it, beside the time.
+        Text(verbatim: "00:00:00")
+          .hidden()
+          .overlay(alignment: .trailing) {
+            countdown.multilineTextAlignment(.trailing)
+          }
+      }
+      configuration.time
+    }
+    .lineLimit(1)
+  }
+}
+```
+
+`00:00:00` is wide enough for a day's countdown in the system font, with Latin or Arabic-Indic
+digits. A font without monospaced digits needs its widest digit there.
+
+Check a style that shows a live countdown in a real widget, on a Home Screen or on the macOS
+desktop. A simulator's Home Screen will do.
 
 ### Language, digits and direction
 
