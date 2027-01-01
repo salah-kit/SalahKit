@@ -21,9 +21,9 @@ nonisolated private final class ReloadLog: Sendable {
   var all: [[String]] { lock.withLock { calls } }
 }
 
-/// A shared value in a fresh suite of its own, removed when the test ends.
-private struct Fixture: ~Copyable {
-  let suite = "com.omarkhaled.salah.tests.shared-value.\(UUID().uuidString)"
+/// A shared value in a fresh suite of its own.
+private struct Fixture {
+  let suite = ScratchSuite.name()
   let log = ReloadLog()
 
   func value(key: String = "settings.v1") -> SharedValue<Settings> {
@@ -32,10 +32,6 @@ private struct Fixture: ~Copyable {
   }
 
   var defaults: UserDefaults? { UserDefaults(suiteName: suite) }
-
-  deinit {
-    UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
-  }
 }
 
 @Suite("SharedValue")

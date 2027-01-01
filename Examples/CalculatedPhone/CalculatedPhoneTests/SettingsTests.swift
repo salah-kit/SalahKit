@@ -93,9 +93,7 @@ struct SettingsTests {
 
   @MainActor
   @Test func theStoreSavesAndReloads() throws {
-    let suite = "CalculatedPhoneTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = try #require(UserDefaults(suiteName: ScratchSuite.name()))
 
     let store = SettingsStore(defaults: defaults, options: LaunchOptions())
     #expect(store.settings == .defaults)
@@ -178,4 +176,24 @@ struct SettingsTests {
     #expect(AppClock(start: start, launch: launch, frozen: true).now(at: later) == start)
     #expect(AppClock(launch: launch, frozen: true).now(at: later) == later)
   }
+}
+
+/// Preferences suites for tests, which leave no file behind.
+///
+/// A suite named by an absolute path is written to that path. One with a plain name goes to the
+/// app's preferences, where the system writes its file again after a test deletes it.
+nonisolated enum ScratchSuite {
+  /// The name of a new, empty suite, for `UserDefaults(suiteName:)`.
+  ///
+  /// The suites share a temporary folder, which is deleted when the test process exits. After a
+  /// crash it stays in the app's temporary folder.
+  static func name() -> String {
+    folder.appendingPathComponent(UUID().uuidString).path
+  }
+
+  private static let folder: URL = {
+    atexit { try? FileManager.default.removeItem(at: ScratchSuite.folder) }
+    return FileManager.default.temporaryDirectory
+      .appendingPathComponent("CalculatedPhoneTests-\(UUID().uuidString)", isDirectory: true)
+  }()
 }

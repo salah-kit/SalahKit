@@ -22,6 +22,26 @@ nonisolated final class ReloadRecorder: @unchecked Sendable {
   }
 }
 
+/// Preferences suites for tests, which leave no file behind.
+///
+/// A suite named by an absolute path is written to that path. One with a plain name goes to the
+/// app's preferences, where the system writes its file again after a test deletes it.
+nonisolated enum ScratchSuite {
+  /// The name of a new, empty suite, for `SharedValue(appGroup:key:)`.
+  ///
+  /// The suites share a temporary folder, which is deleted when the test process exits. After a
+  /// crash it stays in the app's temporary folder.
+  static func name() -> String {
+    folder.appendingPathComponent(UUID().uuidString).path
+  }
+
+  private static let folder: URL = {
+    atexit { try? FileManager.default.removeItem(at: ScratchSuite.folder) }
+    return FileManager.default.temporaryDirectory
+      .appendingPathComponent("WatchComplicationTests-\(UUID().uuidString)", isDirectory: true)
+  }()
+}
+
 /// The inputs' coding, the application context, the presets and the launch arguments.
 struct InputsTests {
   static let now = TimelineTests.makkahAfternoon
@@ -144,7 +164,7 @@ struct InputsTests {
 /// The receive-and-store path: a received context saved through `SharedValue`, with the
 /// complication reloaded only when the inputs change.
 struct ReceiverTests {
-  let suite = "test.\(UUID().uuidString)"
+  let suite = ScratchSuite.name()
   let recorder = ReloadRecorder()
   let now = TimelineTests.makkahAfternoon
 
@@ -160,7 +180,6 @@ struct ReceiverTests {
   }
 
   @Test func receivedInputsAreStoredAndReloadOnlyWhenTheyChange() throws {
-    defer { UserDefaults().removePersistentDomain(forName: suite) }
     let receiver = receiver
     let makkah = InputsPreset.makkah.inputs(today: now)
 
@@ -198,7 +217,6 @@ struct ReceiverTests {
   }
 
   @Test func aContextThatDoesntDecodeKeepsTheLastValidInputs() throws {
-    defer { UserDefaults().removePersistentDomain(forName: suite) }
     let receiver = receiver
     _ = receiver.receive(context: try context(.makkah, sentAt: now), at: now)
     let outcome = receiver.receive(
@@ -213,7 +231,6 @@ struct ReceiverTests {
   }
 
   @Test func storedInputsAreReadBackByANewReader() throws {
-    defer { UserDefaults().removePersistentDomain(forName: suite) }
     _ = receiver.receive(context: try context(.mosque, sentAt: now), at: now)
     // Another value over the same suite and key, as the complication extension holds.
     let reader = SharedValue<WatchInputs>(appGroup: suite, key: "inputs.v1")
@@ -221,7 +238,6 @@ struct ReceiverTests {
   }
 
   @Test func launchArgumentPresetsUseTheSamePath() {
-    defer { UserDefaults().removePersistentDomain(forName: suite) }
     let receiver = receiver
     let message = InputsMessage(inputs: InputsPreset.makkah.inputs(today: now), sentAt: now)
     #expect(receiver.store(message, origin: .launchArguments, at: now) == .stored(changed: true))
@@ -230,7 +246,6 @@ struct ReceiverTests {
   }
 
   @Test func resettingRemovesTheInputsAndReloads() throws {
-    defer { UserDefaults().removePersistentDomain(forName: suite) }
     let receiver = receiver
     _ = receiver.receive(context: try context(.makkah, sentAt: now), at: now)
     receiver.reset(at: now + 10)
@@ -248,7 +263,6 @@ struct ReceiverTests {
   /// The session's last context is read again at every launch. It mustn't bring back an older
   /// send over inputs the watch stored or removed since; live deliveries still store.
   @Test func theLastContextReadAtLaunchKeepsNewerLocalInputs() throws {
-    defer { UserDefaults().removePersistentDomain(forName: suite) }
     let receiver = receiver
     let sent = try context(.makkah, sentAt: now)
     #expect(receiver.receive(context: sent, at: now) == .stored(changed: true))

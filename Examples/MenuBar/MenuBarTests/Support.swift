@@ -188,18 +188,34 @@ nonisolated final class ReloadRecorder: @unchecked Sendable {
   }
 }
 
-/// Storage of the test's own, in a suite no other test or process uses.
-enum TestStorage {
-  static func suite() -> String {
-    "com.omarkhaled.salah.examples.MenuBarTests.\(UUID().uuidString)"
+/// Preferences suites for tests, which leave no file behind.
+///
+/// A suite named by an absolute path is written to that path. One with a plain name goes to the
+/// user's preferences, where the system writes its file again after a test deletes it.
+nonisolated enum ScratchSuite {
+  /// The name of a new, empty suite, for `SharedValue(appGroup:key:)`.
+  ///
+  /// The suites share a temporary folder, which is deleted when the test process exits. After a
+  /// crash it's left to the system, which clears temporary files.
+  static func name() -> String {
+    folder.appendingPathComponent(UUID().uuidString).path
   }
 
+  private static let folder: URL = {
+    atexit { try? FileManager.default.removeItem(at: ScratchSuite.folder) }
+    return FileManager.default.temporaryDirectory
+      .appendingPathComponent("MenuBarTests-\(UUID().uuidString)", isDirectory: true)
+  }()
+}
+
+/// Storage of the test's own, in a suite no other test or process uses.
+enum TestStorage {
   static func nowPlaying(_ recorder: ReloadRecorder = ReloadRecorder()) -> SharedValue<NowPlaying> {
-    SharedValue(appGroup: suite(), key: "nowPlaying.v1") { recorder.record($0) }
+    SharedValue(appGroup: ScratchSuite.name(), key: "nowPlaying.v1") { recorder.record($0) }
   }
 
   static func log() -> SharedValue<DiagnosticsLog> {
-    SharedValue(appGroup: suite(), key: "diagnostics.v1")
+    SharedValue(appGroup: ScratchSuite.name(), key: "diagnostics.v1")
   }
 
   /// A signal name no other test or process uses.

@@ -120,7 +120,9 @@ final class ExamplePlayer {
   func stop() { stops += 1 }
 }
 
-@Suite("Widget documentation examples", .serialized)
+// The examples name a fixed App Group, which the tests share.
+@Suite(
+  "Widget documentation examples", .serialized, .fixedSuite("group.com.example.prayers"))
 struct WidgetsDocumentationExamples {
   static let makkah = PrayerFixtures.makkah.location
   let schedule = PrayerSchedule(
@@ -135,13 +137,8 @@ struct WidgetsDocumentationExamples {
 
   @Test("the shared settings round-trip and gate reloads")
   func sharedSettings() throws {
-    // The examples use a fixed App Group, so start and end with it empty.
-    func clear() {
-      UserDefaults(suiteName: "group.com.example.prayers")?.removePersistentDomain(
-        forName: "group.com.example.prayers")
-    }
-    clear()
-    defer { clear() }
+    try SharedValue.prayers.save(nil)
+    defer { _ = try? SharedValue.prayers.save(nil) }
     let settings = PrayerSettings(
       location: Self.makkah, calculation: CalculationSettings(method: .ummAlQura))
     #expect(try prayerTimeline(from: now) == nil)

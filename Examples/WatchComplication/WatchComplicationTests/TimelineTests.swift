@@ -233,9 +233,8 @@ struct TimelineTests {
   }
 
   @Test func theTimelineLogKeepsTheLatestRecords() {
-    let suite = "test.\(UUID().uuidString)"
-    defer { UserDefaults().removePersistentDomain(forName: suite) }
-    let log = TimelineLog(store: SharedValue(appGroup: suite, key: "timelineLog.v1"))
+    let log = TimelineLog(
+      store: SharedValue(appGroup: ScratchSuite.name(), key: "timelineLog.v1"))
     let now = Self.makkahAfternoon
     for index in 0..<(TimelineLog.limit + 5) {
       log.append(
