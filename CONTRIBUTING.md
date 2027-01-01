@@ -24,6 +24,12 @@ swift test
 Both run on macOS and on Linux. Code that needs an Apple-only framework sits behind
 `#if canImport(…)`; pure logic stays outside those guards.
 
+A test that stores preferences takes its suite from its target's `ScratchSuite`: a suite it removed
+itself would be back seconds later, because the system writes the file again. A test that writes a
+temporary file names it `SomeTests-<UUID>` and deletes it. CI runs every test command through
+`scripts/check-test-leftovers.sh`, which fails when a run leaves either behind, and only warns
+about a file that could be another program's.
+
 ### Apple platforms
 
 The package supports iOS 16, macOS 13, watchOS 9, tvOS 16 and visionOS 1. CI builds every
