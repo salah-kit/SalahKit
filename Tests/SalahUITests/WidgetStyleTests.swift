@@ -209,8 +209,9 @@
       let image = try #require(Snapshot.render(view, width: width))
       let pixels = try #require(Snapshot.rgba(image))
       let first = direction == .leftToRight ? image.width - 84 : 0
-      return (0..<image.height).flatMap { y in
-        pixels[(y * image.width + first) * 4..<(y * image.width + first + 84) * 4]
+      return (0..<image.height).flatMap { y -> ArraySlice<UInt8> in
+        let start = (y * image.width + first) * 4
+        return pixels[start..<start + 84 * 4]
       }
     }
 
