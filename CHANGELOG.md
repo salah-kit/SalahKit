@@ -27,6 +27,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- SalahAlerts' documentation names the content macOS doesn't keep: a relevance score, a target
+  content identifier, and a Time Sensitive or critical level without its entitlement. An alert
+  that asks for one is never confirmed on a Mac, and every `apply` adds it again
+  ([Salah #43](https://github.com/salah-kit/Salah/issues/43)). It also names macOS's limit of
+  100 pending requests.
 - MenuBar's app, widget extension and stop harness set `REGISTER_APP_GROUPS`, so Xcode signs
   each with a provisioning profile that grants the App Group. With a team that has a wildcard
   profile, Xcode signed them with that one instead, which grants no group, and macOS kept the

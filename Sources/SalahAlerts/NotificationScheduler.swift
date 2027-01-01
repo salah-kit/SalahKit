@@ -268,7 +268,10 @@
     /// - Parameters:
     ///   - plan: The plan, of this scheduler's namespace.
     ///   - content: The content of an alert's notification. The scheduler only sets the thread.
-    ///     It runs on the scheduler's actor, so build it from values the closure captured.
+    ///     It runs on the scheduler's actor, so build it from values the closure captured. Ask
+    ///     only for what the system keeps: macOS keeps no relevance score and no target content
+    ///     identifier, so there an alert with either is never confirmed, and every `apply` adds
+    ///     it again (<doc:AlertsWithinTheNotificationLimit>).
     /// - Returns: What the read-back confirmed.
     /// - Throws: ``NotificationSchedulerError``, before any call to the center, for a plan or
     ///   alert of another namespace or a repeated identity, including an empty plan of another

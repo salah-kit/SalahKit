@@ -8,6 +8,8 @@ they reach.
 iOS keeps only a limited number of pending notification requests per app: 64, the soonest
 ones, and it drops the rest. Five prayers with a reminder before and after each are fifteen
 alerts a day, so four days fill the limit, and an app that isn't opened for a week goes quiet.
+macOS 27.3 keeps 100, but not the soonest ones: above that, it drops requests in no particular
+order.
 
 SalahAlerts plans every alert of the range you ask for, then spends a budget you choose: every
 alert of the next two days first, then the prayer-time alerts of the days after, nearest first. With the default budget of 60, that's two
@@ -121,6 +123,20 @@ deadline: show the coverage, so your users know when to open the app.
 The content closure runs on the scheduler's actor. In a module that defaults to the main actor,
 build the content from values the closure captured, and keep any helper it calls
 `nonisolated`.
+
+Ask only for content the system keeps, because the scheduler confirms a request only when it
+comes back as it was asked for. macOS changes three fields of a scheduled request, as measured
+on macOS 27.3:
+
+- `relevanceScore` always comes back as 0.
+- `targetContentIdentifier` always comes back as `nil`.
+- An `interruptionLevel` of `.timeSensitive` or `.critical` comes back as `.active` in an app
+  without the entitlement for it.
+
+An alert that asks for one of these on a Mac still fires, but it's never confirmed: the
+confirmed coverage ends at it, and every `apply` adds it again. Leave the first two alone there,
+and ask for `.timeSensitive` only while the app's `UNNotificationSettings` say that its
+`timeSensitiveSetting` is `.enabled`.
 
 ### Missing times shorten coverage
 
