@@ -208,7 +208,7 @@ nonisolated class HomeScreenCase: JourneyCase {
   func removeWidgets(from springboard: XCUIApplication) {
     func tap(_ label: String) -> Bool {
       let element = labelled(label, in: springboard)
-      // The menu's buttons never count as hittable, though a tap reaches them.
+      // The menu's buttons don't always count as hittable, though a tap reaches them.
       guard element.waitForExistence(timeout: 10) else { return false }
       element.tap()
       return true
